@@ -1,0 +1,142 @@
+# Recipes
+
+Short answers to things you will want to do. Each uses only what is in the other guides.
+
+## Add roles through `newAccount`
+
+The library has no roles. Add a column, name it, and give a value for each way an account can be made.
+
+```ts
+db.exec(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('admin', 'editor', 'viewer'))`);
+
+type User = { id: string; email: string; role: 'admin' | 'editor' | 'viewer' };
+
+const auth = createAuth<User>(db, {
+  issuer: 'My App',
+  columns: ['role'],
+  me: (user) => ({ canPublish: user.role !== 'viewer' }),
+  newAccount: (how) => {
+    if (how.via === 'setup') return { role: 'admin' };
+    if (how.via === 'invite') return { role: String(how.data.role ?? 'viewer') };
+    return null;
+  },
+});
+```
+
+Check it where you protect routes:
+
+```ts
+const needs = (role: User['role']) => async (c, next) => {
+  const user = auth.userForToken(bearer(c.req.header('authorization')) ?? '');
+  if (!user) return c.json({ error: 'unauthorized' }, 401);
+  if (user.role !== role && user.role !== 'admin') return c.json({ error: 'forbidden' }, 403);
+  c.set('user', user);
+  await next();
+};
+app.post('/api/pages', needs('editor'), handler);
+```
+
+An invite carries the role: `invites.issue(email, { role: 'editor' })`. Check on your side that whoever makes the
+invite may give that role. The library does not know.
+
+## Send email
+
+`links.send` and your own invites need a transport. Any will do; the library only wants a function:
+
+```ts
+import nodemailer from 'nodemailer';
+
+const transport = nodemailer.createTransport(process.env.SMTP_URL);
+const send = (to: string, subject: string, text: string) =>
+  void transport.sendMail({ from: 'My App <no-reply@example.com>', to, subject, text }).catch(console.error);
+```
+
+Use the same `send` for the invite link:
+
+```ts
+const { token } = invites.issue(email, { role }, { createdBy: admin.email });
+send(email, 'You are invited', `Open this link to choose a password:\n\n${appUrl}/invite?token=${token}\n`);
+```
+
+## Keep an audit log
+
+`onEvent` is told everything that matters. Write it to a table:
+
+```ts
+db.exec(`CREATE TABLE IF NOT EXISTS audit (at TEXT, action TEXT, actor TEXT, subject_id TEXT, details TEXT)`);
+const write = db.prepare('INSERT INTO audit VALUES (?, ?, ?, ?, ?)');
+
+onEvent: (c, e) =>
+  void write.run(new Date().toISOString(), e.action, e.actor ?? null, e.subjectId ?? null, e.details ? JSON.stringify(e.details) : null),
+```
+
+If you log only some requests, keep every event with `e.always` anyway: those are the failed logins.
+
+## Use better-sqlite3
+
+The `Db` interface is what both libraries share, so nothing changes but the connection:
+
+```ts
+import Database from 'better-sqlite3';
+
+const db = new Database('app.db');
+db.pragma('foreign_keys = ON');
+createTables(db);
+```
+
+The library never binds a boolean, which better-sqlite3 refuses. Do not pass one from `newAccount` either: use `1`
+and `0`.
+
+## Run behind a proxy
+
+Behind a proxy every request comes from the proxy's address, so the limit per address would count everyone as one.
+Pass `addressOf` and read the header your proxy sets; see [`addressOf`](hooks.md#addressofc). The lock after failed
+logins is per email and does not need it.
+
+## Make the first account
+
+An empty database answers `{ "setupRequired": true }` on `GET /auth/status`. Your first-run page then calls
+`POST /auth/setup` with an email and a password, which makes the account through `newAccount({ via: 'setup' })` and
+logs it in. Once there is any account, `setup` answers `409 setup_done`. Setup is open to whoever gets there first, so
+do it before the site is public.
+
+## End every session of a user
+
+Delete the rows. A session is only a row in `sessions`:
+
+```ts
+db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+```
+
+Do it when you disable an account or change its role, since a session carries nothing but the id and is read fresh on
+every request.
+
+## Remove someone
+
+`DELETE FROM users WHERE id = ?` removes their sessions, passkeys and invites too, because those reference `users` with `ON DELETE CASCADE`. For that to work, `PRAGMA foreign_keys = ON` must be set on the connection. Linked providers and unused links have no such reference, so remove them yourself:
+
+```ts
+db.prepare("DELETE FROM identities WHERE owner = 'user' AND owner_id = ?").run(user.id);
+tokens.revoke('user', user.id);   // the `createTokens(db)` you gave to `links`
+```
+
+## Test your app
+
+Use an in-memory database and call the routes directly with Hono's `request`:
+
+```ts
+const db = new DatabaseSync(':memory:');
+db.exec('PRAGMA foreign_keys = ON');
+createTables(db);
+const app = new Hono().route('/auth', createAuth(db, { /* … */ }).routes);
+
+const made = await app.request('/auth/setup', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ email: 'a@example.com', password: 'a long password' }),
+});
+const { token } = await made.json();
+```
+
+Hashing a password takes a moment, so a test with many logins is slower than you might expect. Make one account and
+reuse its token.

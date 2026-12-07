@@ -90,6 +90,10 @@ binds a boolean, which better-sqlite3 refuses.
 `createTables(db)` makes `users`, `sessions`, `invites`, `auth_tokens`, `auth_flows`, `identities` and `passkeys`.
 Add your own columns with `ALTER TABLE users ADD COLUMN`. See [DESIGN.md](DESIGN.md).
 
+## Documentation
+
+Guides, recipes and the full API are at <https://pavlovt.github.io/brace-auth/>. The same pages are in [docs/](docs/index.md).
+
 ## Status
 
 0.1.0. The API is what brace-cms needs today; see [ROADMAP.md](ROADMAP.md) for what comes next.

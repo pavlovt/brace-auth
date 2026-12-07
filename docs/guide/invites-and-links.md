@@ -1,0 +1,118 @@
+# Invites and links
+
+Invites make accounts; reset links and magic links act on accounts that exist. All three are single-use tokens that
+are stored only as hashes. This page covers each, and the options that send them.
+
+## Invites
+
+An invite is for an email address. Your app makes it, for instance from an admin screen, and sends the link. The
+library has the routes that accept it.
+
+```ts
+import { createInvites } from 'brace-auth';
+
+const invites = createInvites(db);                       // links last 7 days; createInvites(db, { days: 14 })
+const { invite, token } = invites.issue('ed@example.com', { role: 'editor' }, { createdBy: admin.email });
+// send `https://app.example.com/invite?token=${token}` to ed@example.com
+```
+
+The token is returned this once. A new invite for the same email replaces the earlier one. The second argument is
+the invite's `data`: any JSON you want carried to the moment it is accepted, such as a role. The library does not
+look inside it.
+
+The person's page then calls:
+
+- `GET /auth/invite/<token>` answers `{ email, reset: false, … }` with the invite's `data` spread in beside the email,
+  so a page can say who is invited and as what. An unknown or expired token is `404 not_found`.
+- `POST /auth/invite/<token>` with `{ "password": "…" }` makes the account and answers `201 { token, user }`, logged
+  in. The invite is used up. An email that already has an account answers `409 email_taken`.
+
+At that moment the library calls [`newAccount`](hooks.md#newaccounthow) with `{ via: 'invite', data }`, and the
+columns it returns are the new account's. Returning `null` refuses the invite with `403 refused`.
+
+The rest of managing invites is yours:
+
+| Call | Does |
+| --- | --- |
+| `invites.list()` | The open invites, newest first. Expired ones are removed. |
+| `invites.get(id)` | One invite by id. |
+| `invites.revoke(id)` | Takes one back. Returns `false` when there is none. |
+| `invites.find(token)` | The invite a token belongs to, unless it has expired. |
+
+## Invites that reset a password
+
+Pass `userId` to make an invite for an account that exists:
+
+```ts
+invites.issue(user.email, {}, { userId: user.id, createdBy: admin.email });
+```
+
+`GET /auth/invite/<token>` then answers `reset: true`, and `POST` sets that user's password and ends all their
+sessions instead of making an account. If the user has [two-factor](two-factor.md) on, the answer is the code step,
+not a session: setting a password does not skip it.
+
+This is the way for an admin to start a reset for someone. For people to ask for their own, use the links below.
+
+## Password reset and magic links
+
+These are the emailed links people ask for themselves. They exist when you pass `links`:
+
+```ts
+import { createTokens } from 'brace-auth';
+
+createAuth(db, {
+  // …
+  links: {
+    tokens: createTokens(db),
+    magic: true,
+    url: (kind, token) => `https://app.example.com/${kind === 'reset' ? 'reset' : 'login/link'}?token=${token}`,
+    send: (to, subject, text) => mailer.send({ to, subject, text }),
+  },
+});
+```
+
+- `tokens` is where the single-use tokens are kept.
+- `magic` turns magic links on. Password reset is on whenever `links` is.
+- `url(kind, token)` is the address that goes in the email. Your page there reads the token and calls the confirm
+  route below.
+- `send(to, subject, text)` is your mail transport. The library writes the subject and the text, which holds the link
+  on its own line.
+
+Links need `passwordLogin`, which is on unless you turn it off.
+
+### Password reset
+
+1. `POST /auth/password-reset` with `{ "email": "…" }`. The answer is `202 { "ok": true }` whether or not the email
+   has an account, and the limits are the same, so the answer does not tell anyone who has one.
+2. The person gets the link, which works once for 30 minutes.
+3. `POST /auth/password-reset/confirm` with `{ "token": "…", "password": "…" }` sets the password, ends all the user's
+   sessions and removes their passkeys, so a passkey added by someone who held a session does not outlive the reset.
+   It answers `{ "ok": true }`, or `404 not_found` for a token that is unknown, used or expired. Signing in is then the
+   normal login.
+
+### Magic links
+
+1. `POST /auth/magic-link` with `{ "email": "…" }` answers `202` the same way. The link works once for 15 minutes.
+2. `POST /auth/magic-link/confirm` with `{ "token": "…" }` answers `{ token, user }`, or the code step when the user has
+   [two-factor](two-factor.md) on. A link stands in for the password, not for the second step.
+
+Magic links answer `404` when `magic` is false.
+
+### Limits
+
+Asking for a link is limited to 5 per email and 20 per address per hour, and answers `429 too_many_attempts` with a
+`Retry-After` header after that. Pass [`addressOf`](hooks.md#addressofc) so the address limit has something to count;
+without it, all requests share one address.
+
+## Tokens on their own
+
+`createTokens(db)` is what `links.tokens` is, and you can use it for links of your own:
+
+```ts
+const tokens = createTokens(db);
+const token = tokens.issue('verify', 'user', user.id, user.email);   // replaces the user's older 'verify' token
+tokens.consume(token, 'verify');   // { kind, subject, subject_id, email, extra }, once; then undefined
+tokens.revoke('user', user.id);    // drops all of the user's tokens, or pass a kind as a third argument
+```
+
+Kinds are `reset`, `magic`, `verify` and `exchange`, which last 30 minutes, 15 minutes, 24 hours and 2 minutes.

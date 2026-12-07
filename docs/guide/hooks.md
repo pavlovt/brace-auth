@@ -1,0 +1,149 @@
+# Hooks
+
+The library decides how someone proves who they are. Everything about your app is a function you pass in. This page
+lists each one, when it is called and what it must return.
+
+They are options of [`createAuth`](api.md#createauth) unless the heading says otherwise.
+
+## `newAccount(how)`
+
+Called when an account is about to be made, and it returns the columns of the new row, or `null` to refuse. It is
+required.
+
+```ts
+newAccount: (how) => {
+  if (how.via === 'setup') return { role: 'admin' };                    // the first account
+  if (how.via === 'invite') return { role: how.data.role === 'admin' ? 'admin' : 'editor' };
+  return null;                                                          // via a provider: nobody new
+},
+```
+
+`how` is one of:
+
+| `how` | When |
+| --- | --- |
+| `{ via: 'setup' }` | `POST /auth/setup`, the first account on an empty database |
+| `{ via: 'invite', data }` | An invite is accepted. `data` is what you gave to `invites.issue`. |
+| `{ via: 'provider', provider }` | Someone signs in through a [provider](providers.md) and has no account yet |
+
+The returned columns go into the `INSERT` beside the id, email and password. They must be columns of `users` that you
+added with `ALTER TABLE`; see [your own columns](database.md#your-own-columns). The library does not rely on a column
+default: with `role TEXT NOT NULL DEFAULT 'admin'`, a path you forgot would silently make admins, but here the hook
+runs for every path and you say what each gets.
+
+Returning `null` answers `403 refused` on setup and invite, and `403 no_account` for a provider.
+
+## `me(user)`
+
+What `GET /auth/me` adds to the answer beside the `user`, such as what the user may do:
+
+```ts
+me: (user) => ({ permissions: permissionsOf(user.role) }),
+```
+
+It is required; pass `() => ({})` for nothing.
+
+## `columns`
+
+The names of the columns of `users` that your app owns, such as `['role']`. They are read with the id and email into
+every user the library gives you, and sent in `user` of the login. Nothing else of the row is: not the password hash,
+and not the secrets.
+
+## `addressOf(c)`
+
+Gives the client's address for the limits, or `null`. A `Context` is Hono's; read your proxy's header there:
+
+```ts
+addressOf: (c) => c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? null,
+```
+
+Only trust a header that your own proxy sets. One that a client can send lets them pick their own address and so skip
+the limit. Without this hook all requests count as one address, and the limit per address is then shared by everyone.
+
+## `onEvent(c, event)`
+
+Called for what you may want in an audit log, and also by `createPasskeys` and `createOAuth`. An `event` is:
+
+```ts
+type AuthEvent = {
+  action: string;                          // 'auth.login', 'user.join', …
+  actor?: string;                          // the email, usually
+  realm?: string;                          // 'users'
+  subjectId?: string;                      // the account the event is about
+  details?: Record<string, unknown> | null;
+  always?: boolean;                        // keep it even when the request would not be logged otherwise
+};
+```
+
+`always` is set on what a log of logins is for: a failed login, a failed code, a requested link. Your hook decides what
+that does, so a request that is not normally logged can still be.
+
+The actions:
+
+| `action` | When |
+| --- | --- |
+| `auth.setup` | The first account was made |
+| `auth.login_failed` | A wrong password or code, a locked email, an unknown passkey or a refused provider |
+| `auth.login_password` | The password was right and the code is still to come |
+| `auth.login` | A session was started |
+| `auth.logout` | A session was ended |
+| `user.join` | An account was made by an invite or a provider |
+| `user.password_reset` | An invite for an existing account set a password |
+| `auth.password_reset` | A reset link set a password |
+| `auth.link_requested` | A reset or magic link was asked for, with the `kind` in `details` |
+| `auth.two_factor_setup`, `auth.two_factor_enable`, `auth.two_factor_disable`, `auth.backup_codes`, `auth.two_factor_failed` | Changes to two-factor |
+| `auth.passkey_added`, `auth.passkey_removed` | Passkeys. For another realm the prefix is the realm's `event.prefix`. |
+| `auth.identity_linked`, `auth.identity_unlinked` | Providers linked to an account |
+
+The hook must not throw. Do not put secrets in what it writes; the library never gives it a password or token.
+
+## `links.send(to, subject, text)`
+
+Your mail transport; see [Invites and links](invites-and-links.md#password-reset-and-magic-links). It is called after
+the answer is decided and must not tell the caller whether it worked: the request always answers `202`.
+
+It is synchronous in type. If sending is slow, start it and return, and report a failure to your own log:
+
+```ts
+send: (to, subject, text) => void mailer.send({ to, subject, text }).catch((e) => log.error(e)),
+```
+
+## `links.url(kind, token)`
+
+The address in the email. `kind` is `'reset'` or `'magic'`. Put the token in a page of yours, not on the API, so the
+page can call the confirm route.
+
+## `twoFactorRequired()`
+
+Whether two-factor is required of everyone; see [Requiring it](two-factor.md#requiring-it).
+
+## `external(request)`
+
+For an app where something outside knows who is calling, such as a login proxy in front of it. `GET /auth/me` asks it
+first. It answers:
+
+- `{ user }`: this is who it is. `me` answers `{ user, …, outside: true }` with no two-factor.
+- `{ refused, status }`: send the error with that status, 403 or 500.
+- `null`: nothing outside knew, so the session token is used as usual.
+
+`GET /auth/status` then says `outside: true`, with `passwordLogin`, for the login page.
+
+## `passwordLogin`
+
+On by default. With `false`, `POST /auth/setup`, `/login`, `/login/code` and `/invite/<token>` answer
+`404 password_login_off`, and links are not offered. Use it with `external` or only providers.
+
+## `status`
+
+Extra keys for `GET /auth/status`, such as a theme for the login page. They are added last, so they can also replace
+one of the library's own.
+
+## `providers` and `passkeys`
+
+Only for what `GET /auth/status` tells the login page: `providers` is the list of `{ name, label }` to show as
+buttons, and `passkeys: true` shows the passkey button. They do not turn anything on; see [Providers](providers.md)
+and [Passkeys](passkeys.md).
+
+## `issuer`
+
+The name an authenticator app shows beside the account. Required.
