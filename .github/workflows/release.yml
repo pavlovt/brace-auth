@@ -1,0 +1,29 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 publishes that version to npm. There is no npm token: npm trusts this
+# workflow (repository pavlovt/brace-auth, file release.yml) through OpenID Connect.
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # trusted publishing needs npm 11.5.1 or later, which comes with Node 24
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm run typecheck
+      - name: The tag must match package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm publish
