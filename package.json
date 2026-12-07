@@ -1,0 +1,61 @@
+{
+  "name": "brace-auth",
+  "version": "0.1.0",
+  "description": "Sign-in for Hono apps on SQLite: passwords, two-factor, invites, magic links, passkeys and providers.",
+  "license": "MIT",
+  "keywords": [
+    "auth",
+    "authentication",
+    "hono",
+    "sqlite",
+    "totp",
+    "passkeys",
+    "webauthn",
+    "oauth"
+  ],
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./hono": {
+      "types": "./dist/hono.d.ts",
+      "import": "./dist/hono.js"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "valibot": "^1.5.0"
+  },
+  "peerDependencies": {
+    "@simplewebauthn/server": "^13.0.0",
+    "hono": "^4.12.0",
+    "oauth4webapi": "^3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@simplewebauthn/server": {
+      "optional": true
+    },
+    "oauth4webapi": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "hono": "^4.13.23",
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.0.5"
+  }
+}
