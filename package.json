@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Sign-in for Hono apps on SQLite: passwords, two-factor, invites, magic links, passkeys and providers.",
   "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/pavlovt/brace-auth.git" },
+  "homepage": "https://pavlovt.github.io/brace-auth/",
+  "bugs": "https://github.com/pavlovt/brace-auth/issues",
+  "publishConfig": { "access": "public" },
   "keywords": [
     "auth",
     "authentication",
