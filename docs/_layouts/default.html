@@ -9,6 +9,11 @@
 <meta name="description" content="{{ site.description }}">
 <link rel="stylesheet" href="/style.css?v=7">
 <script src="/theme.js" defer></script>
+<style>
+  /* the site's stylesheet has no rules for images in text or for wide tables */
+  main img { max-width: 100%; height: auto; border-radius: 8px; }
+  main table { display: block; max-width: 100%; overflow-x: auto; }
+</style>
 </head>
 <body>
 <header class="site-header">
