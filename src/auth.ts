@@ -195,7 +195,7 @@ export function createAuth<U extends Account>(
 	});
 
 	routes.post('/login', async (c) => {
-		const body = await c.req.json();
+		const body: any = await c.req.json();
 		const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
 		const password = typeof body?.password === 'string' ? body.password : '';
 
@@ -223,7 +223,7 @@ export function createAuth<U extends Account>(
 	});
 
 	routes.post('/login/code', async (c) => {
-		const body = await c.req.json();
+		const body: any = await c.req.json();
 		const key = hashToken(typeof body?.ticket === 'string' ? body.ticket : '');
 		const ticket = tickets.get(key);
 		const user = ticket && ticket.until > Date.now() ? (userById.get(ticket.userId) as U | undefined) : undefined;
@@ -298,7 +298,7 @@ export function createAuth<U extends Account>(
 		routes.post(path, async (c) => {
 			const user = sessionOf(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
-			const body = await c.req.json();
+			const body: any = await c.req.json();
 			const row = twoFactor(user.id)!;
 			if (wanted === 'on' && !row.totp_enabled_at) return c.json({ error: 'not_enabled' }, 409);
 			if (wanted === 'off' && row.totp_enabled_at) return c.json({ error: 'already_enabled' }, 409);
@@ -332,7 +332,7 @@ export function createAuth<U extends Account>(
 
 	// An invite makes a new user; a reset link sets a new password and ends the user's sessions.
 	routes.post('/invite/:token', async (c) => {
-		const body = await c.req.json();
+		const body: any = await c.req.json();
 		const parsed = v.safeParse(v.object({ password: passwordSchema }), body);
 		if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 		const hash = await hashPassword(parsed.output.password);
@@ -373,7 +373,7 @@ export function createAuth<U extends Account>(
 		const sendLink = (kind: 'reset' | 'magic', path: string, subject: string, intro: string) =>
 			routes.post(`/${path}`, async (c) => {
 				if (kind === 'magic' && !links.magic) return c.json({ error: 'not_found' }, 404);
-				const body = await c.req.json().catch(() => null);
+				const body: any = await c.req.json().catch(() => null);
 				const parsed = v.safeParse(v.object({ email: emailSchema }), body);
 				if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 				const { email } = parsed.output;
@@ -391,7 +391,7 @@ export function createAuth<U extends Account>(
 		sendLink('magic', 'magic-link', 'Your sign-in link', 'Open this link to sign in. It works once, for 15 minutes. If it was not you, ignore this email.');
 
 		routes.post('/password-reset/confirm', async (c) => {
-			const body = await c.req.json().catch(() => null);
+			const body: any = await c.req.json().catch(() => null);
 			const parsed = v.safeParse(v.object({ password: passwordSchema }), body);
 			if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 			const hash = await hashPassword(parsed.output.password);
@@ -411,7 +411,7 @@ export function createAuth<U extends Account>(
 
 		routes.post('/magic-link/confirm', async (c) => {
 			if (!links.magic) return c.json({ error: 'not_found' }, 404);
-			const body = await c.req.json().catch(() => null);
+			const body: any = await c.req.json().catch(() => null);
 			const used = links.tokens.consume(body?.token, 'magic');
 			const user = used?.subject === userRealm.subject ? (userById.get(used.subject_id) as U | undefined) : undefined;
 			if (!user) return c.json({ error: 'not_found' }, 404);

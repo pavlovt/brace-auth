@@ -12,6 +12,10 @@ jobs:
       matrix:
         # the tests use node:sqlite
         node: [22, 24]
+        # the dev dependency is Hono 5; one run keeps 4 working, which the peer range allows
+        hono: [5]
+        include:
+          - { node: 24, hono: 4 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,6 +23,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - run: npm install --no-save hono@${{ matrix.hono }}
       - run: npm run build
       - run: npm test
       - run: npm run typecheck

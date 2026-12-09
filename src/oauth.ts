@@ -86,7 +86,7 @@ export function createOAuth<U extends Account>(
 		const name = c.req.param('provider');
 		const provider = providers[name];
 		if (!provider || !urls) return c.json({ error: 'not_found' }, 404);
-		const body = await c.req.json().catch(() => null);
+		const body: any = await c.req.json().catch(() => null);
 		let owner: string | null = null;
 		if (body?.link === true) {
 			const user = sessionOf(c);
@@ -115,7 +115,7 @@ export function createOAuth<U extends Account>(
 		const name = c.req.param('provider');
 		const provider = providers[name];
 		if (!provider || !urls) return c.json({ error: 'not_found' }, 404);
-		const body = await c.req.json().catch(() => null);
+		const body: any = await c.req.json().catch(() => null);
 		let callbackUrl: URL;
 		try {
 			callbackUrl = new URL(String(body?.callbackUrl));

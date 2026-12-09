@@ -99,7 +99,7 @@ export function createPasskeys(
 	routes.post('/passkeys', async (c) => {
 		const user = signedIn(c);
 		if (!user) return c.json({ error: 'unauthorized' }, 401);
-		const body = await c.req.json().catch(() => null);
+		const body: any = await c.req.json().catch(() => null);
 		const denied = await confirm(c, user, body?.password);
 		if (denied) return denied;
 		const claimed = claim(body?.response, 'register');
@@ -144,7 +144,7 @@ export function createPasskeys(
 			c.header('Retry-After', String(wait));
 			return c.json({ error: 'too_many_attempts', retryAfter: wait }, 429);
 		}
-		const body = await c.req.json().catch(() => null);
+		const body: any = await c.req.json().catch(() => null);
 		const claimed = claim(body?.response, 'login');
 		const row = claimed ? (byId.get(String(body.response?.id)) as Row | undefined) : undefined;
 		const failed = () => {
@@ -173,7 +173,7 @@ export function createPasskeys(
 	routes.post('/passkey/second/options', async (c) => {
 		const tooMany = limited(c);
 		if (tooMany) return tooMany;
-		const body = await c.req.json().catch(() => null);
+		const body: any = await c.req.json().catch(() => null);
 		const user = ticketUser(body?.ticket);
 		if (!user) return c.json({ error: 'login_expired' }, 401);
 		const allow = (idsOfUser.all(user.id) as { credential_id: string }[]).map((r) => r.credential_id);
@@ -186,7 +186,7 @@ export function createPasskeys(
 	routes.post('/passkey/second', async (c) => {
 		const tooMany = limited(c);
 		if (tooMany) return tooMany;
-		const body = await c.req.json().catch(() => null);
+		const body: any = await c.req.json().catch(() => null);
 		const user = ticketUser(body?.ticket);
 		if (!user) return c.json({ error: 'login_expired' }, 401);
 		const claimed = claim(body?.response, 'second');

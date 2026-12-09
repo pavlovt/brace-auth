@@ -7,7 +7,7 @@ This page installs brace-auth, mounts it in a Hono app, and signs in for the fir
 - Node 22 or later with `node:sqlite`, or Node 20 or later with better-sqlite3. brace-auth itself never imports
   either, so it runs where your connection does.
 - An ES module project (`"type": "module"`).
-- `hono` 4.12 or later.
+- `hono` 4.12 or later, including 5.
 
 ## Install
 
