@@ -17,6 +17,7 @@ export const lifetimes: Record<TokenKind, number> = { magic: 15, reset: 30, veri
  */
 export function createTokens(db: Db) {
 	const insert = db.prepare('INSERT INTO auth_tokens (token_hash, kind, subject, subject_id, email, extra, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+	const peek = db.prepare('SELECT kind, subject, subject_id, email, extra FROM auth_tokens WHERE token_hash = ? AND kind = ? AND expires_at > ?');
 	const use = db.prepare('DELETE FROM auth_tokens WHERE token_hash = ? AND kind = ? AND expires_at > ? RETURNING kind, subject, subject_id, email, extra');
 	const forget = db.prepare('DELETE FROM auth_tokens WHERE subject = ? AND subject_id = ? AND (? IS NULL OR kind = ?)');
 	const prune = db.prepare('DELETE FROM auth_tokens WHERE expires_at <= ?');
@@ -30,6 +31,11 @@ export function createTokens(db: Db) {
 			const token = randomBytes(32).toString('base64url');
 			insert.run(hashToken(token), kind, subject, subjectId, email, extra, new Date(now + lifetimes[kind] * 60_000).toISOString(), new Date(now).toISOString());
 			return token;
+		},
+		/** Looks up an unexpired token without consuming it; undefined when unknown, of another kind or expired. */
+		find(token: unknown, kind: TokenKind): TokenRow | undefined {
+			if (typeof token !== 'string' || !token) return undefined;
+			return peek.get(hashToken(token), kind, new Date().toISOString()) as TokenRow | undefined;
 		},
 		/** Uses a token up, and says whose it was; undefined when it is unknown, of another kind, used or expired. */
 		consume(token: unknown, kind: TokenKind): TokenRow | undefined {

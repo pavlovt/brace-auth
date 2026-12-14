@@ -42,6 +42,8 @@ What it gives back:
 | `ticketUser(ticket)` | The user a code-step ticket is for |
 | `finishTicket(c, ticket, user, via)` | Ends the code step with something done elsewhere |
 | `confirm(c, user, password)` | Asks a signed-in user for their password again; `null` when proved |
+| `revokeOtherSessions(userId, currentToken?)` | Ends the account's other sessions and pending login tickets |
+| `revokeTickets(userId)` | Drops any pending two-factor login tickets of the account |
 
 ### `createPasskeys`
 
@@ -63,7 +65,7 @@ What it gives back:
 | `hashToken(token)` | The SHA-256 hex that tokens are stored as |
 | `bearer(header)` | The token out of an `Authorization: Bearer …` header, or `undefined` |
 | `emailSchema`, `passwordSchema` | [valibot](https://valibot.dev) schemas: a trimmed, lowercased email; 8 to 200 characters |
-| `createTokens(db)` | Single-use tokens: `issue`, `consume`, `revoke`; see [Invites and links](invites-and-links.md#tokens-on-their-own) |
+| `createTokens(db)` | Single-use tokens: `issue`, `find`, `consume`, `revoke`; see [Invites and links](invites-and-links.md#tokens-on-their-own) |
 | `lifetimes` | Minutes each kind of token lasts: `reset` 30, `magic` 15, `verify` 1440, `exchange` 2 |
 | `createInvites(db, { days })` | `issue`, `find`, `get`, `list`, `revoke`; see [Invites and links](invites-and-links.md#invites) |
 
@@ -115,9 +117,9 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 | `GET /me` | token | `{ user, …me(user), twoFactor: { enabled, required } }` |
 | `GET /two-factor` | token | The state and any setup in progress |
 | `POST /two-factor/setup` | token | `{ secret, uri, qr }` |
-| `POST /two-factor/enable` | token, code | `{ backupCodes }` |
+| `POST /two-factor/enable` | token, code, password | `{ backupCodes }` |
 | `POST /two-factor/backup-codes` | token, code | `{ backupCodes }` |
-| `POST /two-factor/disable` | token, code | `204` |
+| `POST /two-factor/disable` | token, code, password | `204` |
 | `GET /invite/:token` | | `{ email, reset, …data }` |
 | `POST /invite/:token` | | `201 { token, user }`, `200` for a reset, or `{ twoFactor, ticket }` |
 | `POST /password-reset` | | `202 { ok }` |
@@ -132,7 +134,7 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 | `POST /passkeys/options` | token | Options for `navigator.credentials.create()` |
 | `POST /passkeys` | token, password | `201 { id, name }` |
 | `GET /passkeys` | token | The user's passkeys |
-| `DELETE /passkeys/:id` | token | `204` |
+| `DELETE /passkeys/:id` | token, password | `204` |
 | `POST /passkey/options` | | Options for `navigator.credentials.get()` |
 | `POST /passkey/login` | | `{ token, user }` |
 | `POST /passkey/second/options` | ticket | Options for the code step |
@@ -146,7 +148,7 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 | `POST /oauth/:provider/callback` | | Apple only: sends the browser on to your page |
 | `POST /oauth/:provider/finish` | | `{ token, user }`, `{ twoFactor, ticket }` or `{ linked: true }` |
 | `GET /identities` | token | The providers linked to the user |
-| `DELETE /identities/:provider` | token | `204`, or `409 last_sign_in` |
+| `DELETE /identities/:provider` | token, password | `204`, or `409 last_sign_in` |
 
 "token" is `Authorization: Bearer <token>`. "ticket" is the value from the password step, sent in the body.
 
@@ -162,7 +164,7 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 | 401 | `invalid_code`, `login_expired` | A wrong code, or a ticket that ran out |
 | 401 | `passkey_failed` | A passkey was not accepted |
 | 403 | `refused`, `no_account` | `newAccount` returned `null` |
-| 403 | `sign_in_again` | Adding a passkey needs a session under 10 minutes old |
+| 403 | `sign_in_again` | Passwordless accounts need a session under 10 minutes old for sensitive changes |
 | 404 | `not_found` | An unknown invite, link or provider |
 | 404 | `password_login_off` | `passwordLogin` is `false` |
 | 409 | `setup_done`, `email_taken`, `already_enabled`, `not_enabled`, `no_setup`, `last_sign_in` | The state does not allow it |

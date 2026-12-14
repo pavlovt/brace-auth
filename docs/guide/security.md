@@ -24,6 +24,7 @@ password. If that matters to you, keep the database file and its backups as priv
 | What | Limit |
 | --- | --- |
 | Wrong password or code for one email | 5, then locked for 15 minutes (`429`) |
+| Wrong password or code from one address | 30, then locked for 15 minutes (`429`) |
 | Asking for a reset or magic link | 5 per email and 20 per address per hour |
 | Passkey sign-in | 30 tries per address per 10 minutes |
 | A code-step ticket | 5 minutes, once |
@@ -53,6 +54,7 @@ Creating accounts is not open: only [`newAccount`](hooks.md#newaccounthow) makes
 - A magic link, a provider and an invite that resets a password stand in for the password only: the code is still
   asked, unless a passkey that checked the person was used.
 - A reset ends all the user's sessions and removes their passkeys.
+- Enabling or disabling two-factor, removing a passkey or unlinking a provider asks for the password (or a session under 10 minutes old for accounts without one) and ends the account's other sessions and pending login tickets.
 
 ## Providers
 

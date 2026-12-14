@@ -12,10 +12,12 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-	const [scheme, salt, hash] = stored.split('$');
-	if (scheme !== 'scrypt' || !salt || !hash) return false;
-	const expected = Buffer.from(hash, 'base64');
-	const actual = await scryptAsync(password, Buffer.from(salt, 'base64'), expected.length);
+	const parts = stored.split('$');
+	if (parts.length !== 3 || parts[0] !== 'scrypt' || !parts[1] || !parts[2]) return false;
+	const salt = Buffer.from(parts[1], 'base64');
+	const expected = Buffer.from(parts[2], 'base64');
+	if (!salt.length || !expected.length) return false;
+	const actual = await scryptAsync(password, salt, expected.length);
 	return timingSafeEqual(actual, expected);
 }
 

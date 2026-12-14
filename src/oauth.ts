@@ -8,6 +8,7 @@ import { bearer, hashToken } from './crypto.ts';
 import { userRealm, type Db } from './db.ts';
 import type { Account, AuthEvent } from './events.ts';
 import { labelOf, libraryClient, type Identity, type OAuthClient, type Provider } from './providers.ts';
+import { inTransaction } from './tx.ts';
 
 /** A flow that was started and not yet answered, as kept in `auth_flows`. */
 export type FlowRow = { provider: string; audience: string; code_verifier: string; nonce: string; binding_hash: string; owner_id: string | null; return_to: string | null };
@@ -27,8 +28,9 @@ export function createOAuth<U extends Account>(
 		onEvent,
 		onError,
 	}: {
-		/** What the login router gives: sessions, and the accounts a provider's identity is matched to. */
-		auth: Pick<ReturnType<typeof createAuth<U>>, 'userForToken' | 'signIn' | 'accountById' | 'accountByEmail' | 'createAccount'>;
+		/** What the login router gives: sessions, confirmation, and the accounts a provider's identity is matched to. */
+		auth: Pick<ReturnType<typeof createAuth<U>>, 'userForToken' | 'signIn' | 'accountById' | 'accountByEmail' | 'createAccount' | 'confirm'> &
+			Partial<Pick<ReturnType<typeof createAuth<U>>, 'revokeOtherSessions'>>;
 		/** The providers, by their name in URLs, such as `google`. */
 		providers: Record<string, Provider>;
 		/**
@@ -54,6 +56,8 @@ export function createOAuth<U extends Account>(
 	const addIdentity = db.prepare('INSERT OR REPLACE INTO identities (provider, subject, owner, owner_id, email, created_at) VALUES (?, ?, ?, ?, ?, ?)');
 	const identitiesOf = db.prepare(`SELECT provider, email, created_at FROM identities WHERE owner = '${userRealm.subject}' AND owner_id = ? ORDER BY provider`);
 	const removeIdentity = db.prepare(`DELETE FROM identities WHERE provider = ? AND owner = '${userRealm.subject}' AND owner_id = ?`);
+	const passwordHashOf = db.prepare(`SELECT password_hash FROM ${userRealm.accounts} WHERE id = ?`);
+	const deleteOtherSessions = db.prepare(`DELETE FROM ${userRealm.sessions} WHERE ${userRealm.idColumn} = ? AND token_hash != ?`);
 
 	/** The address the provider sends the person back to for the app's own users. Apple's goes through the API, as it posts. */
 	const redirectUri = (name: string) => (providers[name].type === 'apple' ? urls!.api(name) : urls!.page(name));
@@ -172,14 +176,32 @@ export function createOAuth<U extends Account>(
 		if (!user) return c.json({ error: 'unauthorized' }, 401);
 		return c.json(identitiesOf.all(user.id));
 	});
-	routes.delete('/identities/:provider', (c) => {
+	routes.delete('/identities/:provider', async (c) => {
 		const user = sessionOf(c);
 		if (!user) return c.json({ error: 'unauthorized' }, 401);
-		// a user made by a provider has no password: the last provider is the only way in
-		const hash = db.prepare(`SELECT password_hash FROM ${userRealm.accounts} WHERE id = ?`).get(user.id) as { password_hash: string };
-		if (!hash.password_hash && (identitiesOf.all(user.id).length ?? 0) <= 1) return c.json({ error: 'last_sign_in' }, 409);
-		removeIdentity.run(c.req.param('provider'), user.id);
-		onEvent?.(c, { action: 'auth.identity_unlinked', actor: user.email, realm, subjectId: user.id, details: { provider: c.req.param('provider') } });
+		const body: any = await c.req.json().catch(() => null);
+		const denied = await auth.confirm(c, user, body?.password);
+		if (denied) return denied;
+		const provider = c.req.param('provider');
+		const token = bearer(c.req.header('authorization')) ?? '';
+		const result = inTransaction(db, () => {
+			const current = sessionOf(c);
+			if (!current || current.id !== user.id) return { error: 'unauthorized' as const, status: 401 as const };
+			// a user made by a provider has no password: the last provider is the only way in
+			const hash = passwordHashOf.get(current.id) as { password_hash: string } | undefined;
+			if (!hash) return { error: 'unauthorized' as const, status: 401 as const };
+			if (!hash.password_hash && identitiesOf.all(current.id).length <= 1) return { error: 'last_sign_in' as const, status: 409 as const };
+			const unlinked = removeIdentity.run(provider, current.id).changes > 0;
+			if (unlinked) {
+				if (auth.revokeOtherSessions) auth.revokeOtherSessions(current.id, token);
+				else deleteOtherSessions.run(current.id, hashToken(token));
+			}
+			return { unlinked, current };
+		});
+		if ('error' in result) return c.json({ error: result.error }, result.status);
+		if (result.unlinked) {
+			onEvent?.(c, { action: 'auth.identity_unlinked', actor: result.current.email, realm, subjectId: result.current.id, details: { provider } });
+		}
 		return c.body(null, 204);
 	});
 

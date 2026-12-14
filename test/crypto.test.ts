@@ -1,4 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import * as crypto from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('node:crypto', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('node:crypto')>();
+	return {
+		...actual,
+		scrypt: vi.fn(actual.scrypt),
+	};
+});
+
 import { base32, bearer, createLimiter, emailSchema, hashPassword, hashToken, totp, verifyPassword } from '../src/index.ts';
 import * as v from 'valibot';
 
@@ -17,6 +27,13 @@ describe('passwords', () => {
 	it('refuses a stored value of another scheme', async () => {
 		expect(await verifyPassword('x', 'md5$a$b')).toBe(false);
 		expect(await verifyPassword('x', '')).toBe(false);
+	});
+
+	it('returns false for malformed scrypt hashes without throwing or calling scrypt', async () => {
+		vi.mocked(crypto.scrypt).mockClear();
+		expect(await verifyPassword('x', 'scrypt$!$!')).toBe(false);
+		expect(await verifyPassword('x', 'scrypt$a$b$c')).toBe(false);
+		expect(crypto.scrypt).not.toHaveBeenCalled();
 	});
 });
 
@@ -64,5 +81,17 @@ describe('limiter', () => {
 		expect(limiter.hit('b')).toBe(0);
 		limiter.clear('a');
 		expect(limiter.hit('a')).toBe(0);
+	});
+
+	it('evicts the least recently hit entries past its capacity while keeping active keys', () => {
+		const limiter = createLimiter({ max: 2, windowMs: 60_000 });
+		limiter.hit('keep');
+		for (let i = 0; i < 10_005; i++) {
+			// touch 'keep' periodically so it stays recently used
+			if (i % 5000 === 0) limiter.hit('keep');
+			limiter.hit(`k${i}`);
+		}
+		expect(limiter.blocked('keep')).toBeGreaterThan(0);
+		expect(limiter.blocked('k0')).toBe(0);
 	});
 });

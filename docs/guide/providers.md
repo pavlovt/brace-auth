@@ -88,7 +88,7 @@ A signed-in user adds a provider to their own account by calling `start` with `{
 links instead of signing in, and answers `{ linked: true }`.
 
 - `GET /auth/identities` lists the providers linked to the user.
-- `DELETE /auth/identities/<provider>` unlinks one. It answers `409 last_sign_in` when the account has no password and
+- `DELETE /auth/identities/<provider>` with `{ "password": "…" }` (or a session under 10 minutes old for accounts without a password) unlinks one and revokes the account's other sessions and pending login tickets. It answers `409 last_sign_in` when the account has no password and
   this is its only provider.
 
 ## Events

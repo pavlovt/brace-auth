@@ -14,8 +14,11 @@ describe('tokens', () => {
 	it('works once, and only for its kind', () => {
 		const tokens = createTokens(db);
 		const token = tokens.issue('reset', 'user', 'u1', 'ana@example.com');
+		expect(tokens.find(token, 'magic')).toBeUndefined();
+		expect(tokens.find(token, 'reset')).toMatchObject({ subject: 'user', subject_id: 'u1' });
 		expect(tokens.consume(token, 'magic')).toBeUndefined();
 		expect(tokens.consume(token, 'reset')).toMatchObject({ subject: 'user', subject_id: 'u1' });
+		expect(tokens.find(token, 'reset')).toBeUndefined();
 		expect(tokens.consume(token, 'reset')).toBeUndefined();
 	});
 

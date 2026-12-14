@@ -12,8 +12,8 @@ All of these need the user's session token.
 1. `POST /auth/two-factor/setup` makes a secret that is not yet in force, and answers
    `{ "secret": "…", "uri": "otpauth://…", "qr": "<svg …>" }`. Show the QR code, or the secret to type in. The
    `issuer` option is the name the app shows.
-2. The user adds it to their authenticator app and sends a code: `POST /auth/two-factor/enable` with
-   `{ "code": "123456" }`. The answer is `{ "backupCodes": ["12345-67890", …] }`: ten codes, shown once.
+2. The user adds it to their authenticator app and sends a code and their password: `POST /auth/two-factor/enable` with
+   `{ "code": "123456", "password": "…" }` (accounts without a password need a session under 10 minutes old instead). The answer is `{ "backupCodes": ["12345-67890", …] }`: ten codes, shown once, and any other sessions and pending login tickets of the account are ended.
 3. `GET /auth/two-factor` says where it stands: `enabled`, `enabledAt`, how many backup codes are left, `required`,
    and the `setup` data again while it is not yet enabled.
 
@@ -46,7 +46,7 @@ ones stop working.
 
 ## Turning it off
 
-`POST /auth/two-factor/disable` with a current code ends it and forgets the secret and the backup codes. It answers
+`POST /auth/two-factor/disable` with a current code and the password (or a session under 10 minutes old for accounts without a password) ends it, forgets the secret and the backup codes, and revokes the account's other sessions and pending login tickets. It answers
 `204`. An admin who has to reset someone who lost both the app and the codes can do it directly:
 
 ```ts

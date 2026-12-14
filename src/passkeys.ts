@@ -27,6 +27,7 @@ export function createPasskeys(
 		ticketUser,
 		finishTicket,
 		confirm,
+		revokeTickets,
 		addressOf,
 		onEvent,
 	}: {
@@ -43,8 +44,10 @@ export function createPasskeys(
 		ticketUser: (ticket: unknown) => Account | undefined;
 		/** Ends the code step of that ticket and starts the session. */
 		finishTicket: (c: Context, ticket: string, user: Account, via: string) => Response;
-		/** Asks the signed-in person to prove who they are before a passkey is added; null when they have, else the answer. */
+		/** Asks the signed-in person to prove who they are before a passkey is added or removed; null when they have, else the answer. */
 		confirm: (c: Context, user: Account, password: unknown) => Promise<Response | null>;
+		/** Drops any pending two-factor login tickets of the account when a passkey is removed. */
+		revokeTickets?: (userId: string) => void;
 		addressOf?: (c: Context) => string | null;
 		onEvent?: (c: Context, event: AuthEvent) => void;
 	},
@@ -80,6 +83,7 @@ export function createPasskeys(
 	const insert = db.prepare(`INSERT INTO ${table} (credential_id, ${column}, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
 	const used = db.prepare(`UPDATE ${table} SET counter = ?, last_used_at = ? WHERE credential_id = ?`);
 	const remove = db.prepare(`DELETE FROM ${table} WHERE credential_id = ? AND ${column} = ?`);
+	const deleteOtherSessions = db.prepare(`DELETE FROM ${realm.sessions} WHERE ${column} = ? AND token_hash != ?`);
 	const perAddress = createLimiter({ max: 30, windowMs: 600_000 });
 
 	const signedIn = (c: Context) => {
@@ -102,13 +106,17 @@ export function createPasskeys(
 		const body: any = await c.req.json().catch(() => null);
 		const denied = await confirm(c, user, body?.password);
 		if (denied) return denied;
+		const confirmed = signedIn(c);
+		if (!confirmed || confirmed.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
 		const claimed = claim(body?.response, 'register');
 		if (!claimed || claimed.userId !== user.id) return c.json({ error: 'passkey_failed' }, 400);
 		const made = await webauthn.verifyRegistration({ response: body.response, challenge: claimed.challenge, origins, rpId }).catch(() => null);
 		if (!made || byId.get(made.id)) return c.json({ error: 'passkey_failed' }, 400);
+		const current = signedIn(c);
+		if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
 		const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 60) : 'Passkey';
-		insert.run(made.id, user.id, made.publicKey, made.counter, JSON.stringify(made.transports), name, new Date().toISOString());
-		onEvent?.(c, { action: `${realm.event.prefix}.passkey_added`, actor: user.email, realm: realm.event.realm, subjectId: user.id });
+		insert.run(made.id, current.id, made.publicKey, made.counter, JSON.stringify(made.transports), name, new Date().toISOString());
+		onEvent?.(c, { action: `${realm.event.prefix}.passkey_added`, actor: current.email, realm: realm.event.realm, subjectId: current.id });
 		return c.json({ id: made.id, name }, 201);
 	});
 
@@ -118,11 +126,18 @@ export function createPasskeys(
 		return c.json(ofUser.all(user.id));
 	});
 
-	routes.delete('/passkeys/:id', (c) => {
+	routes.delete('/passkeys/:id', async (c) => {
 		const user = signedIn(c);
 		if (!user) return c.json({ error: 'unauthorized' }, 401);
-		if (!remove.run(c.req.param('id'), user.id).changes) return c.json({ error: 'not_found' }, 404);
-		onEvent?.(c, { action: `${realm.event.prefix}.passkey_removed`, actor: user.email, realm: realm.event.realm, subjectId: user.id });
+		const body: any = await c.req.json().catch(() => null);
+		const denied = await confirm(c, user, body?.password);
+		if (denied) return denied;
+		const current = signedIn(c);
+		if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
+		if (!remove.run(c.req.param('id'), current.id).changes) return c.json({ error: 'not_found' }, 404);
+		deleteOtherSessions.run(current.id, hashToken(bearer(c.req.header('authorization')) ?? ''));
+		revokeTickets?.(current.id);
+		onEvent?.(c, { action: `${realm.event.prefix}.passkey_removed`, actor: current.email, realm: realm.event.realm, subjectId: current.id });
 		return c.body(null, 204);
 	});
 

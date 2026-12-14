@@ -32,6 +32,7 @@ const passkeys = createPasskeys(db, {
   ticketUser: (ticket) => auth.ticketUser(ticket),
   finishTicket: (c, ticket, user, via) => auth.finishTicket(c, ticket, user, via),
   confirm: (c, user, password) => auth.confirm(c, user, password),
+  revokeTickets: (id) => auth.revokeTickets(id),
   addressOf: (c) => c.req.header('x-forwarded-for') ?? null,
   onEvent: (c, event) => audit(c, event),
 });
@@ -55,7 +56,7 @@ The person is signed in, and their browser makes the key.
    and answers `201 { id, name }`. The password is asked for again, under the login's limit, because a passkey lets
    someone sign in later. An account with no password, such as one made through a provider, instead needs a session
    that is under 10 minutes old; otherwise the answer is `403 sign_in_again`.
-3. `GET /auth/passkeys` lists a user's passkeys, and `DELETE /auth/passkeys/<id>` removes one.
+3. `GET /auth/passkeys` lists a user's passkeys, and `DELETE /auth/passkeys/<id>` with `{ "password": "…" }` (or a session under 10 minutes old for accounts without a password) removes one and revokes the account's other sessions (and pending login tickets when `revokeTickets` is passed).
 
 A challenge works once and expires after 5 minutes.
 

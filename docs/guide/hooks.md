@@ -58,7 +58,7 @@ addressOf: (c) => c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? null
 ```
 
 Only trust a header that your own proxy sets. One that a client can send lets them pick their own address and so skip
-the limit. Without this hook all requests count as one address, and the limit per address is then shared by everyone.
+the limit. Without this hook, per-address limits on login and emailed links are skipped (passkey sign-in limits still share one bucket).
 
 ## `onEvent(c, event)`
 
