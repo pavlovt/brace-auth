@@ -672,7 +672,8 @@ describe('WP-07 security guards', () => {
 		}
 	});
 
-	it('does not collapse missing or null addressOf into a shared bucket on /login and /login/code', async () => {
+	// many password checks in a row: about 5 seconds on a CI machine, which is the default limit
+	it('does not collapse missing or null addressOf into a shared bucket on /login and /login/code', { timeout: 30_000 }, async () => {
 		for (const addressOf of [undefined, () => null, () => '   ']) {
 			const freshDb = new DatabaseSync(':memory:');
 			freshDb.exec('PRAGMA foreign_keys = ON');
