@@ -16,6 +16,7 @@ admin can use it. It is MIT licensed, ESM only, and written in TypeScript.
 - **Invites, password reset and magic links** as hashed, single-use tokens.
 - **Passkeys** as a second factor or on their own.
 - **Providers**: Google, Microsoft, GitHub, Apple and any OpenID Connect provider, with linked identities.
+- **Sessions** as bearer tokens, or in an `HttpOnly` cookie with a check against requests other sites start.
 - **Any SQLite**: `node:sqlite` or better-sqlite3, through a small interface.
 
 ## What stays in your app
@@ -40,5 +41,5 @@ hook for each: [`newAccount`, `onEvent`, `links.send`](guide/hooks.md).
 ## More
 
 - [DESIGN.md](https://github.com/pavlovt/brace-auth/blob/main/DESIGN.md): why it is built the way it is.
-- [ROADMAP.md](https://github.com/pavlovt/brace-auth/blob/main/ROADMAP.md): what comes next, such as cookie sessions.
+- [ROADMAP.md](https://github.com/pavlovt/brace-auth/blob/main/ROADMAP.md): what comes next.
 - [Source on GitHub](https://github.com/pavlovt/brace-auth).

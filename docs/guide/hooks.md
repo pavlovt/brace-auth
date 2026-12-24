@@ -144,6 +144,12 @@ Only for what `GET /auth/status` tells the login page: `providers` is the list o
 buttons, and `passkeys: true` shows the passkey button. They do not turn anything on; see [Providers](providers.md)
 and [Passkeys](passkeys.md).
 
+## `session`
+
+How a session's token travels. Without it the token is in the answer and comes back as a bearer token.
+`cookieSession()` keeps it in an `HttpOnly` cookie, for a browser app that calls the API itself; see
+[Sessions](sessions.md#cookie-sessions).
+
 ## `issuer`
 
 The name an authenticator app shows beside the account. Required.

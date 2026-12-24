@@ -64,6 +64,7 @@ export default app;
 | `links` | Emailed reset and magic links: `{ tokens, magic, url(kind, token), send(to, subject, text) }`. Without it there are none. |
 | `onEvent(c, event)` | Every sign-in, failure and change, for the app's audit log. |
 | `external(request)` | Who a request is from when something else knows, such as a login proxy. |
+| `session` | How the token travels: a bearer token, or `cookieSession()` for an `HttpOnly` cookie with a cross-site check. |
 | `twoFactorRequired()` | Whether every user has to turn on two-factor login. |
 | `providers`, `passkeys`, `status` | What the login page offers, from `GET /status`. |
 
@@ -96,4 +97,4 @@ Guides, recipes and the full API are at <https://pavlovt.github.io/brace-auth/>.
 
 ## Status
 
-0.1.0. The API is what brace-cms needs today; see [ROADMAP.md](ROADMAP.md) for what comes next.
+0.3.0. The API is what brace-cms needs today, with cookie sessions for browser apps; see [ROADMAP.md](ROADMAP.md) for what comes next.

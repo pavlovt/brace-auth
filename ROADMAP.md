@@ -5,7 +5,7 @@ additive.
 
 - **Kvesto adopts it.** The next step after 0.1.0, and what the items below are for. kvesto has its own `users`,
   OpenID Connect login with session cookies, and workspaces with invitations (`packages/server`). The move, in order:
-  1. The three items it needs first: **table names**, **cookie sessions with CSRF protection** and **`onAccountCreated`**.
+  1. The three items it needs first: **table names** and **`onAccountCreated`** (cookie sessions with a cross-site check came in 0.3.0).
   2. In kvesto, mount `createAuth` and `createOAuth` beside its own `authorize`, keeping its existing users through a
      migration instead of a reset.
   3. Its workspace invitations on `createInvites`, with the workspace and role in the invite's JSON `data`.
@@ -13,8 +13,6 @@ additive.
      brace-cms.
 
   Done when kvesto signs in only through brace-auth and its dashboard works on a migrated database.
-- **Cookie sessions with CSRF protection**, for browser apps that call the API directly (a `tokenOf` / `setSession`
-  option on `createAuth`).
 - **A table-names option.** kvesto already has a `users` table of its own.
 - **An `onAccountCreated` hook**, for what an app does after an account exists, such as a workspace membership.
 - **An OpenAPI fragment** of the routes, to merge into an app's own document.

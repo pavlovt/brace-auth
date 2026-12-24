@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import * as v from 'valibot';
-import { bearer, emailSchema, hashPassword, hashToken, lockMinutes, maxFailures, passwordSchema, verifyPassword } from './crypto.ts';
+import { emailSchema, hashPassword, hashToken, lockMinutes, maxFailures, passwordSchema, verifyPassword } from './crypto.ts';
 import { userRealm, type Db, type SqlValue } from './db.ts';
 import type { Account, AuthEvent, NewAccount } from './events.ts';
 import { createInvites } from './invites.ts';
 import { createLimiter } from './limits.ts';
+import { bearerSession, type SessionTransport } from './session.ts';
 import type { createTokens } from './tokens.ts';
 import { createTwoFactor } from './two-factor.ts';
 import { inTransaction } from './tx.ts';
@@ -48,6 +49,8 @@ export type AuthOptions<U extends Account> = {
 	/** The client's address, for limits. */
 	addressOf?: (c: Context) => string | null;
 	onEvent?: (c: Context, event: AuthEvent) => void;
+	/** How a session's token travels. The default is a bearer token; `cookieSession()` keeps it in an `HttpOnly` cookie. */
+	session?: SessionTransport;
 };
 
 /** What `createAuth` gives: the routes, and what the other routers and the app use them for. */
@@ -55,6 +58,12 @@ export type Auth<U extends Account> = {
 	routes: Hono;
 	/** The user a session token belongs to, or undefined when it is unknown or expired. */
 	userForToken(token: string): U | undefined;
+	/** The signed-in user of a request, by the token the session transport reads from it. */
+	userOf(c: Context): U | undefined;
+	/** The session token of a request, wherever the session transport keeps it. */
+	tokenOf(c: Context): string | undefined;
+	/** The session transport in use, for the other routers and for the app's own check of `refuses`. */
+	session: SessionTransport;
 	/** An admin requires two-factor login and this user hasn't turned it on. */
 	mustSetUpTwoFactor(userId: string): boolean;
 	/** Finishes a sign-in that someone else vouched for, as a provider does: the code step when it is on, else a session. */
@@ -78,7 +87,7 @@ export type Auth<U extends Account> = {
 /** Logging in, the first-run setup and accepting invites. */
 export function createAuth<U extends Account>(
 	db: Db,
-	{ me, issuer, columns = [], newAccount, twoFactorRequired, passwordLogin = true, providers, passkeys, status, external, links, addressOf, onEvent }: AuthOptions<U>,
+	{ me, issuer, columns = [], newAccount, twoFactorRequired, passwordLogin = true, providers, passkeys, status, external, links, addressOf, onEvent, session = bearerSession }: AuthOptions<U>,
 ): Auth<U> {
 	const realm = userRealm.event.realm;
 	const selected = ['id', 'email', ...columns];
@@ -116,6 +125,17 @@ export function createAuth<U extends Account>(
 	const userForToken = (token: string): U | undefined => {
 		const row = sessionUser.get(hashToken(token), new Date().toISOString()) as Record<string, unknown> | undefined;
 		return row && pick(row);
+	};
+
+	const tokenOf = (c: Context) => session.read(c);
+	const userOf = (c: Context) => {
+		const token = tokenOf(c);
+		return token ? userForToken(token) : undefined;
+	};
+	/** Hands a new session's token to the transport; what is left of it for the answer. */
+	const shown = (c: Context, token: string) => {
+		const inAnswer = session.start(c, token);
+		return inAnswer === undefined ? {} : { token: inAnswer };
 	};
 
 	const accountById = (id: string) => userById.get(id) as U | undefined;
@@ -175,6 +195,13 @@ export function createAuth<U extends Account>(
 
 	const routes = new Hono();
 
+	if (session.refuses) {
+		routes.use(async (c, next) => {
+			if (session.refuses!(c)) return c.json({ error: 'cross_site' }, 403);
+			await next();
+		});
+	}
+
 	routes.get('/status', (c) =>
 		c.json({
 			setupRequired: passwordLogin && setupRequired(),
@@ -207,7 +234,7 @@ export function createAuth<U extends Account>(
 			});
 			if ('error' in result) return c.json({ error: result.error }, result.status);
 			onEvent?.(c, { action: 'auth.setup', actor: result.user.email, realm, subjectId: result.user.id });
-			return c.json(result, 201);
+			return c.json({ ...shown(c, result.token), user: result.user }, 201);
 		});
 		setupLock = run.catch(() => {});
 		return run;
@@ -241,7 +268,7 @@ export function createAuth<U extends Account>(
 		}
 		failures.clear(email);
 		onEvent?.(c, { action: 'auth.login', actor: row.email, realm, subjectId: row.id });
-		return c.json({ token: startSession(row.id), user: pick(row) });
+		return c.json({ ...shown(c, startSession(row.id)), user: pick(row) });
 	});
 
 	routes.post('/login/code', async (c) => {
@@ -271,14 +298,15 @@ export function createAuth<U extends Account>(
 		tickets.delete(key);
 		failures.clear(ticket.email);
 		onEvent?.(c, { action: 'auth.login', actor: user.email, realm, subjectId: user.id, details: { twoFactor: used } });
-		return c.json({ token: startSession(user.id), user });
+		return c.json({ ...shown(c, startSession(user.id)), user });
 	});
 
 	routes.post('/logout', (c) => {
-		const token = bearer(c.req.header('authorization'));
+		const token = tokenOf(c);
 		const user = token ? userForToken(token) : undefined;
 		if (user) onEvent?.(c, { action: 'auth.logout', actor: user.email, realm, subjectId: user.id });
 		if (token) deleteSession.run(hashToken(token));
+		session.end(c);
 		return c.body(null, 204);
 	});
 
@@ -288,18 +316,14 @@ export function createAuth<U extends Account>(
 			if ('refused' in found) return c.json({ error: found.refused }, found.status);
 			return c.json({ user: found.user, ...me(found.user), twoFactor: { enabled: false, required: false }, outside: true });
 		}
-		const token = bearer(c.req.header('authorization'));
-		const user = token && userForToken(token);
+		const user = userOf(c);
 		if (!user) return c.json({ error: 'unauthorized' }, 401);
 		return c.json({ user, ...me(user), twoFactor: { enabled: enabled(user.id), required: required() } });
 	});
 
 	// Setting up two-factor login. These are mounted before the token check of the other routes,
 	// so a user who must set it up can still reach them.
-	const sessionOf = (c: Context) => {
-		const token = bearer(c.req.header('authorization'));
-		return token ? userForToken(token) : undefined;
-	};
+	const sessionOf = userOf;
 
 	const otpSetup = (email: string, secret: Buffer) => factors.otpSetup(email, secret, issuer);
 
@@ -370,7 +394,7 @@ export function createAuth<U extends Account>(
 		(c, user) => {
 			factors.turnOn(user.id);
 			const backupCodes = newBackupCodes(user.id);
-			revokeOtherSessions(user.id, bearer(c.req.header('authorization')));
+			revokeOtherSessions(user.id, tokenOf(c));
 			return c.json({ backupCodes });
 		},
 		true,
@@ -382,7 +406,7 @@ export function createAuth<U extends Account>(
 		'on',
 		(c, user) => {
 			factors.reset(user.id);
-			revokeOtherSessions(user.id, bearer(c.req.header('authorization')));
+			revokeOtherSessions(user.id, tokenOf(c));
 			return c.body(null, 204);
 		},
 		true,
@@ -436,7 +460,7 @@ export function createAuth<U extends Account>(
 		});
 		// a reset link sets the password only: the code is still asked for
 		if ('ticket' in result) return c.json({ twoFactor: true, ticket: result.ticket });
-		return c.json({ token: result.session, user: result.user }, result.isReset ? 200 : 201);
+		return c.json({ ...shown(c, result.session), user: result.user }, result.isReset ? 200 : 201);
 	});
 
 	// Links by email. The answer to asking for one is the same whether the email has an account or not, and the
@@ -504,7 +528,7 @@ export function createAuth<U extends Account>(
 				return c.json({ twoFactor: true, ticket: newTicket(user) });
 			}
 			onEvent?.(c, { action: 'auth.login', actor: user.email, realm, subjectId: user.id, details: { magicLink: true } });
-			return c.json({ token: startSession(user.id), user });
+			return c.json({ ...shown(c, startSession(user.id)), user });
 		});
 	}
 
@@ -518,7 +542,7 @@ export function createAuth<U extends Account>(
 			return c.json({ twoFactor: true, ticket: newTicket(user) });
 		}
 		onEvent?.(c, { action: 'auth.login', actor: user.email, realm, subjectId: user.id, details: { via } });
-		return c.json({ token: startSession(user.id), user });
+		return c.json({ ...shown(c, startSession(user.id)), user });
 	};
 
 	/** The user a ticket of the code step is for; undefined when it is unknown or expired, or two-factor login is off. */
@@ -533,7 +557,7 @@ export function createAuth<U extends Account>(
 		tickets.delete(hashToken(ticket));
 		failures.clear(user.email);
 		onEvent?.(c, { action: 'auth.login', actor: user.email, realm, subjectId: user.id, details: { twoFactor: via } });
-		return c.json({ token: startSession(user.id), user });
+		return c.json({ ...shown(c, startSession(user.id)), user });
 	};
 
 	/**
@@ -554,11 +578,11 @@ export function createAuth<U extends Account>(
 			}
 			return null;
 		}
-		const started = db.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').get(hashToken(bearer(c.req.header('authorization')) ?? '')) as { expires_at: string } | undefined;
+		const started = db.prepare('SELECT expires_at FROM sessions WHERE token_hash = ?').get(hashToken(tokenOf(c) ?? '')) as { expires_at: string } | undefined;
 		if (!started || Date.parse(started.expires_at) <= Date.now()) return c.json({ error: 'unauthorized' }, 401);
 		const age = Date.now() - (Date.parse(started.expires_at) - sessionDays * 86_400_000);
 		return age > 10 * 60_000 ? c.json({ error: 'sign_in_again' }, 403) : null;
 	};
 
-	return { routes, userForToken, mustSetUpTwoFactor, signIn, ticketUser, finishTicket, confirm, revokeOtherSessions, revokeTickets, accountById, accountByEmail, createAccount };
+	return { routes, userForToken, userOf, tokenOf, session, mustSetUpTwoFactor, signIn, ticketUser, finishTicket, confirm, revokeOtherSessions, revokeTickets, accountById, accountByEmail, createAccount };
 }

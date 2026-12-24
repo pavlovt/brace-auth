@@ -1,7 +1,8 @@
 // Passkeys (WebAuthn): the bookkeeping around @simplewebauthn/server's checks: challenges, stored credentials, and which
 // account a passkey signs in.
 import { Hono, type Context } from 'hono';
-import { bearer, hashToken } from './crypto.ts';
+import { hashToken } from './crypto.ts';
+import { bearerSession, type SessionTransport } from './session.ts';
 import type { Db, Realm } from './db.ts';
 import type { Account, AuthEvent } from './events.ts';
 import { createLimiter } from './limits.ts';
@@ -30,6 +31,7 @@ export function createPasskeys(
 		revokeTickets,
 		addressOf,
 		onEvent,
+		session = bearerSession,
 	}: {
 		/** `auth.passkeys` or `visitors.passkeys`; without it there are none. */
 		settings: { rpId: string; rpName: string; origins: string[] } | undefined;
@@ -50,12 +52,20 @@ export function createPasskeys(
 		revokeTickets?: (userId: string) => void;
 		addressOf?: (c: Context) => string | null;
 		onEvent?: (c: Context, event: AuthEvent) => void;
+		/** How a session's token travels: give `auth.session` when `createAuth` has one of its own. */
+		session?: SessionTransport;
 	},
 ) {
 	const table = realm.passkeys;
 	const column = realm.idColumn;
 	const routes = new Hono();
 	if (!settings) return { routes, enabled: false };
+	if (session.refuses) {
+		routes.use(async (c, next) => {
+			if (session.refuses!(c)) return c.json({ error: 'cross_site' }, 403);
+			await next();
+		});
+	}
 	const { rpId, rpName, origins } = settings;
 
 	const challenges = new Map<string, { purpose: 'register' | 'login' | 'second'; userId: string | null; until: number }>();
@@ -87,7 +97,7 @@ export function createPasskeys(
 	const perAddress = createLimiter({ max: 30, windowMs: 600_000 });
 
 	const signedIn = (c: Context) => {
-		const token = bearer(c.req.header('authorization'));
+		const token = session.read(c);
 		return token ? sessionUser(token) : undefined;
 	};
 
@@ -135,7 +145,7 @@ export function createPasskeys(
 		const current = signedIn(c);
 		if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
 		if (!remove.run(c.req.param('id'), current.id).changes) return c.json({ error: 'not_found' }, 404);
-		deleteOtherSessions.run(current.id, hashToken(bearer(c.req.header('authorization')) ?? ''));
+		deleteOtherSessions.run(current.id, hashToken(session.read(c) ?? ''));
 		revokeTickets?.(current.id);
 		onEvent?.(c, { action: `${realm.event.prefix}.passkey_removed`, actor: current.email, realm: realm.event.realm, subjectId: current.id });
 		return c.body(null, 204);

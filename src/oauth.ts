@@ -4,7 +4,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Hono, type Context } from 'hono';
 import type { createAuth } from './auth.ts';
-import { bearer, hashToken } from './crypto.ts';
+import { hashToken } from './crypto.ts';
+import { bearerSession } from './session.ts';
 import { userRealm, type Db } from './db.ts';
 import type { Account, AuthEvent } from './events.ts';
 import { labelOf, libraryClient, type Identity, type OAuthClient, type Provider } from './providers.ts';
@@ -30,7 +31,7 @@ export function createOAuth<U extends Account>(
 	}: {
 		/** What the login router gives: sessions, confirmation, and the accounts a provider's identity is matched to. */
 		auth: Pick<ReturnType<typeof createAuth<U>>, 'userForToken' | 'signIn' | 'accountById' | 'accountByEmail' | 'createAccount' | 'confirm'> &
-			Partial<Pick<ReturnType<typeof createAuth<U>>, 'revokeOtherSessions'>>;
+			Partial<Pick<ReturnType<typeof createAuth<U>>, 'revokeOtherSessions' | 'session'>>;
 		/** The providers, by their name in URLs, such as `google`. */
 		providers: Record<string, Provider>;
 		/**
@@ -46,6 +47,14 @@ export function createOAuth<U extends Account>(
 ) {
 	const routes = new Hono();
 	const realm = userRealm.event.realm;
+	const session = auth.session ?? bearerSession;
+	if (session.refuses) {
+		routes.use(async (c, next) => {
+			// Apple posts its answer from its own site, with the state that ties it to the browser that began
+			if (!c.req.path.endsWith('/callback') && session.refuses!(c)) return c.json({ error: 'cross_site' }, 403);
+			await next();
+		});
+	}
 
 	const insertFlow = db.prepare(
 		'INSERT INTO auth_flows (state_hash, provider, audience, code_verifier, nonce, binding_hash, owner_id, return_to, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -82,7 +91,7 @@ export function createOAuth<U extends Account>(
 	};
 
 	const sessionOf = (c: Context) => {
-		const token = bearer(c.req.header('authorization'));
+		const token = session.read(c);
 		return token ? auth.userForToken(token) : undefined;
 	};
 
@@ -183,7 +192,7 @@ export function createOAuth<U extends Account>(
 		const denied = await auth.confirm(c, user, body?.password);
 		if (denied) return denied;
 		const provider = c.req.param('provider');
-		const token = bearer(c.req.header('authorization')) ?? '';
+		const token = session.read(c) ?? '';
 		const result = inTransaction(db, () => {
 			const current = sessionOf(c);
 			if (!current || current.id !== user.id) return { error: 'unauthorized' as const, status: 401 as const };

@@ -28,6 +28,7 @@ you named. Every option is described in [Hooks](hooks.md).
 | `links` | | `{ tokens, magic, url, send }`, for reset links and magic links |
 | `addressOf(c)` | | The client's address, for limits |
 | `onEvent(c, event)` | | The audit hook |
+| `session` | | How the token travels: `bearerSession` (the default) or `cookieSession()`; see [Sessions](sessions.md#cookie-sessions) |
 
 What it gives back:
 
@@ -35,6 +36,8 @@ What it gives back:
 | --- | --- |
 | `routes` | The Hono router; mount it with `app.route('/auth', auth.routes)` |
 | `userForToken(token)` | The user of a session token, or `undefined` |
+| `userOf(c)`, `tokenOf(c)` | The signed-in user of a request and its token, wherever the session keeps it |
+| `session` | The session transport in use; ask `session.refuses?.(c)` in front of your own routes with cookies |
 | `mustSetUpTwoFactor(userId)` | Two-factor is required and the user has not set it up |
 | `accountById(id)`, `accountByEmail(email)` | An account as your app sees it, or `undefined` |
 | `createAccount(email, passwordHash, how)` | Makes an account through `newAccount`; `null` when refused |
@@ -44,6 +47,13 @@ What it gives back:
 | `confirm(c, user, password)` | Asks a signed-in user for their password again; `null` when proved |
 | `revokeOtherSessions(userId, currentToken?)` | Ends the account's other sessions and pending login tickets |
 | `revokeTickets(userId)` | Drops any pending two-factor login tickets of the account |
+
+### Sessions
+
+| Export | |
+| --- | --- |
+| `bearerSession` | The default transport: the token in the answer, back in an `Authorization: Bearer` header |
+| `cookieSession(options?)` | The token in an `HttpOnly` cookie, with a check against requests other sites start; see [Sessions](sessions.md#cookie-sessions) |
 
 ### `createPasskeys`
 
@@ -111,7 +121,7 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 | --- | --- | --- |
 | `GET /status` | | `setupRequired`, and `providers`, `passkeys`, `passwordReset`, `magicLinks`, `outside` when they apply |
 | `POST /setup` | | `201 { token, user }` for the first account; `409 setup_done` after |
-| `POST /login` | | `{ token, user }` or `{ twoFactor: true, ticket }` |
+| `POST /login` | | `{ token, user }` or `{ twoFactor: true, ticket }`; with cookie sessions every `token` is left out and a cookie is set |
 | `POST /login/code` | ticket | `{ token, user }` |
 | `POST /logout` | token | `204` |
 | `GET /me` | token | `{ user, …me(user), twoFactor: { enabled, required } }` |

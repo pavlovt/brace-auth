@@ -66,7 +66,6 @@ tenant you do not control.
 
 ## What is not here
 
-- **Cookie sessions and CSRF.** Sessions are bearer tokens, sent in a header. See [Sessions](sessions.md#why-bearer-tokens-only).
 - **Password checks beyond length.** Passwords must be 8 to 200 characters. There is no list of common passwords and no
   check against breaches. Add one in front of the routes if you need it.
 - **Email.** The library writes the text of a link; your `send` sends it and you keep it from being intercepted.
@@ -79,9 +78,11 @@ The token is all that is needed to act as the user, so where it lives matters.
 
 - If a server of yours calls the API, as brace-cms's admin does, keep the token on that server and give the browser
   your own session cookie. The token then never reaches page scripts.
-- If a page calls the API directly, a token in `localStorage` can be read by any script on the page. A cross-site
-  script in the page is then enough to take it. Keep the page free of third-party scripts, send a strict
-  `Content-Security-Policy`, and prefer `sessionStorage` or memory over `localStorage` for a short-lived login.
+- If a page calls the API directly, use [cookie sessions](sessions.md#cookie-sessions): the token is in an `HttpOnly`
+  cookie that no script can read, and requests that other sites start are refused. Ask `auth.session.refuses` in
+  front of your own routes as well.
+- A token kept in `localStorage` instead can be read by any script on the page, so a cross-site script in the page is
+  enough to take it.
 - Always use `https`. Passkeys and secure cookies need it anyway.
 - Show the backup codes once and tell the person to save them. They are not shown again.
 - On logout call `POST /auth/logout` as well as forgetting the token, so the session is gone on the server.

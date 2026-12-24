@@ -1,6 +1,6 @@
 {
   "name": "brace-auth",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Sign-in for Hono apps on SQLite: passwords, two-factor, invites, magic links, passkeys and providers.",
   "license": "MIT",
   "repository": {
