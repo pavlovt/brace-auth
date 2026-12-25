@@ -14,4 +14,4 @@ export type AuthEvent = {
 };
 
 /** Why an account is being made. */
-export type NewAccount = { via: 'setup' } | { via: 'invite'; data: Record<string, unknown> } | { via: 'provider'; provider: string };
+export type NewAccount = { via: 'setup' } | { via: 'invite'; data: Record<string, unknown> } | { via: 'provider'; provider: string } | { via: 'signup' };

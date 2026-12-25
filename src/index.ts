@@ -7,3 +7,5 @@ export * from './invites.ts';
 export * from './two-factor.ts';
 export * from './providers.ts';
 export * from './webauthn.ts';
+export * from './api-keys.ts';
+export * from './openapi.ts';

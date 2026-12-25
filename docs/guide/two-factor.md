@@ -73,7 +73,9 @@ take a code, count under the same lock.
 
 ## On its own
 
-`createTwoFactor(db, realm)` is the same logic without the routes, for an account table of your own:
+`createTwoFactor(db, realm)` is the same logic without the routes, for an account table of your own. A third
+argument `{ key }` stores the secrets encrypted, as [`encryptionKey`](security.md#what-is-stored) does, and
+`secret(id)` reads one back:
 
 ```ts
 import { createTwoFactor, userRealm } from 'brace-auth';

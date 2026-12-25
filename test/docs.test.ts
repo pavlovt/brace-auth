@@ -34,7 +34,7 @@ it('names every export in the API page', () => {
 
 // a link to another guide must point at a file, and a link with an anchor at a heading that exists
 it('links only to guides and headings that exist', () => {
-	const pages = ['index', ...['getting-started', 'database', 'sessions', 'two-factor', 'invites-and-links', 'passkeys', 'providers', 'hooks', 'recipes', 'api', 'security'].map((name) => `guide/${name}`)];
+	const pages = ['index', ...['getting-started', 'database', 'sessions', 'two-factor', 'invites-and-links', 'passkeys', 'providers', 'hooks', 'recipes', 'api', 'security', 'accounts', 'api-keys', 'admin', 'client'].map((name) => `guide/${name}`)];
 	const slug = (heading: string) =>
 		heading
 			.replace(/`/g, '')

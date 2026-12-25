@@ -72,7 +72,9 @@ createAuth(db, {
 ```
 
 - `tokens` is where the single-use tokens are kept.
-- `magic` turns magic links on. Password reset is on whenever `links` is.
+- `magic` turns magic links on, and `codes` [sign-in codes](#sign-in-codes). Password reset is on whenever `links` is.
+- `links` is also what [verifies a sign-up](accounts.md#with-verification) and a
+  [new email address](accounts.md#changing-the-email).
 - `url(kind, token)` is the address that goes in the email. Your page there reads the token and calls the confirm
   route below.
 - `send(to, subject, text)` is your mail transport. The library writes the subject and the text, which holds the link
@@ -86,7 +88,8 @@ Links need `passwordLogin`, which is on unless you turn it off.
    has an account, and the limits are the same, so the answer does not tell anyone who has one.
 2. The person gets the link, which works once for 30 minutes.
 3. `POST /auth/password-reset/confirm` with `{ "token": "…", "password": "…" }` sets the password, ends all the user's
-   sessions and removes their passkeys, so a passkey added by someone who held a session does not outlive the reset.
+   sessions and removes their passkeys and [API keys](api-keys.md), so nothing added by someone who held a session
+   outlives the reset.
    It answers `{ "ok": true }`, or `404 not_found` for a token that is unknown, used or expired. Signing in is then the
    normal login.
 
@@ -97,6 +100,19 @@ Links need `passwordLogin`, which is on unless you turn it off.
    [two-factor](two-factor.md) on. A link stands in for the password, not for the second step.
 
 Magic links answer `404` when `magic` is false.
+
+### Sign-in codes
+
+A link opens in whatever browser the mail app picks, which on a phone is often not the one that asked. A code can be
+typed into the page that asked. `codes: true` in `links` turns them on:
+
+1. `POST /auth/email-code` with `{ "email": "…" }` answers `202` the same way as a link, and sends six digits that
+   work once, for 15 minutes.
+2. `POST /auth/email-code/confirm` with `{ "email": "…", "code": "…" }` answers `{ token, user }`, or the code step of
+   [two-factor](two-factor.md). A wrong code answers `401 invalid_code`.
+
+Six digits can be guessed, so wrong codes count like wrong passwords: five for an email lock it for 15 minutes. Asking
+for a new code replaces the old one, and a pending magic link of the same person.
 
 ### Limits
 

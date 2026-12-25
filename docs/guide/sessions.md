@@ -17,10 +17,44 @@ Authorization: Bearer <token>
 
 A session lasts 30 days. Expired rows are removed whenever a new session starts.
 
+## How long a session lasts
+
+```ts
+createAuth(db, { /* … */ sessions: { days: 14, renew: true } });
+```
+
+| Option | Default | |
+| --- | --- | --- |
+| `days` | 30 | How long a session lasts from when it starts |
+| `renew` | `false` | Whether using a session starts that time again, so only an unused one runs out |
+
+With `renew`, someone who comes back within `days` stays signed in for as long as they keep coming back. Without it a
+session ends `days` after the login, however much it is used. With [cookie sessions](#cookie-sessions), give the
+cookie the same `days`; a renewed session sends the cookie again, so the browser keeps it as long.
+
+## The sessions of an account
+
+Each session has an id, when it started, when it was last used, and the browser and address it started from. The
+address is there when you pass [`addressOf`](hooks.md#addressofc).
+
+| Route | Answers |
+| --- | --- |
+| `GET /auth/sessions` | The open sessions of the user, newest first; `current: true` marks the one that asked |
+| `DELETE /auth/sessions/:id` | `204`; ends one, which may be the current one |
+| `DELETE /auth/sessions` | `204`; ends every session but the current one |
+
+```json
+{ "id": "…", "createdAt": "…", "lastUsedAt": "…", "expiresAt": "…", "userAgent": "Mozilla/5.0 …", "address": "203.0.113.7", "impersonatedBy": null, "current": true }
+```
+
+`lastUsedAt` is written at most once a minute. `auth.sessionOf(c)` gives the session of a request to your own routes,
+and [Admin](admin.md#sessions-of-a-user) has the same list for any user.
+
 ## Logging out
 
 `POST /auth/logout` with the token deletes that session and answers `204`. Other sessions of the same user are not
-touched. Changing a password through an invite or a reset link ends all of the user's sessions.
+touched. Changing a password through an invite or a reset link ends all of the user's sessions, and
+[changing it while signed in](accounts.md#changing-the-password) ends all the others.
 
 ## Protecting your own routes
 
@@ -59,7 +93,7 @@ Every way of signing in then answers `{ user: { … } }` without a token, and se
 | --- | --- | --- |
 | `name` | `session` | The cookie's name |
 | `path` | `/` | The paths the browser sends it to |
-| `days` | 30 | How long the browser keeps it; a session lasts 30 days |
+| `days` | 30 | How long the browser keeps it; give it the `days` of [`sessions`](#how-long-a-session-lasts) |
 | `sameSite` | `Lax` | `Strict` also keeps it off the first request of a visit that began on another site |
 | `secure` | by the request | HTTPS only. By default when the request came over HTTPS, as its URL or `X-Forwarded-Proto` says |
 | `origins` | none | Other origins whose pages may call the routes, for an API on another host than the app |
@@ -98,7 +132,8 @@ Behind a proxy that changes the `Host` header, list the public origin in `origin
 
 ### Your own transport
 
-`session` takes any object with `read(c)`, `start(c, token)`, `end(c)` and, when it needs one, `refuses(c)`:
+`session` takes any object with `read(c)`, `start(c, token)`, `end(c)` and, when it needs them, `refuses(c)` and
+`renew(c, token)`, which is told when a session was renewed:
 the type is `SessionTransport`. `bearerSession` is the default. Give the same one to `createPasskeys` as
 `session: auth.session`; `createOAuth` takes it from `auth`.
 

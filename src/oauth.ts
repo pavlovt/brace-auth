@@ -31,7 +31,7 @@ export function createOAuth<U extends Account>(
 	}: {
 		/** What the login router gives: sessions, confirmation, and the accounts a provider's identity is matched to. */
 		auth: Pick<ReturnType<typeof createAuth<U>>, 'userForToken' | 'signIn' | 'accountById' | 'accountByEmail' | 'createAccount' | 'confirm'> &
-			Partial<Pick<ReturnType<typeof createAuth<U>>, 'revokeOtherSessions' | 'session'>>;
+			Partial<Pick<ReturnType<typeof createAuth<U>>, 'revokeOtherSessions' | 'session' | 'sessionOf'>>;
 		/** The providers, by their name in URLs, such as `google`. */
 		providers: Record<string, Provider>;
 		/**
@@ -104,6 +104,8 @@ export function createOAuth<U extends Account>(
 		if (body?.link === true) {
 			const user = sessionOf(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
+			// a linked provider is a way in that stays: not for an admin who is signed in as the user
+			if (auth.sessionOf?.(c)?.impersonatedBy) return c.json({ error: 'impersonating' }, 403);
 			owner = user.id;
 		}
 		try {

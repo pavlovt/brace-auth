@@ -23,12 +23,15 @@ export function createTokens(db: Db) {
 	const prune = db.prepare('DELETE FROM auth_tokens WHERE expires_at <= ?');
 
 	return {
-		/** A new token for the subject, replacing its older ones of the same kind. Returns the token itself, to be sent once. */
-		issue(kind: TokenKind, subject: TokenSubject, subjectId: string, email: string, extra: string | null = null): string {
+		/**
+		 * A new token for the subject, replacing its older ones of the same kind. Returns the token itself, to be sent once.
+		 * `value` is for a token the caller made itself, such as a short code tied to an email.
+		 */
+		issue(kind: TokenKind, subject: TokenSubject, subjectId: string, email: string, extra: string | null = null, value?: string): string {
 			const now = Date.now();
 			prune.run(new Date(now).toISOString());
 			forget.run(subject, subjectId, kind, kind);
-			const token = randomBytes(32).toString('base64url');
+			const token = value ?? randomBytes(32).toString('base64url');
 			insert.run(hashToken(token), kind, subject, subjectId, email, extra, new Date(now + lifetimes[kind] * 60_000).toISOString(), new Date(now).toISOString());
 			return token;
 		},

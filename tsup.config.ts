@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/hono.ts'],
+  entry: ['src/index.ts', 'src/hono.ts', 'src/client.ts'],
   format: ['esm'],
   target: 'node20',
   dts: true,

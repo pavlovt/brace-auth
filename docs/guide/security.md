@@ -11,13 +11,25 @@ What the library stores, what it limits, and what it leaves to you. If you find 
 | Session tokens | the SHA-256 hash only |
 | Invite, reset and magic-link tokens | the SHA-256 hash only, used once, with an expiry |
 | Backup codes | hashes only, each used once |
-| The authenticator secret | in `users.totp_secret`, as base64 |
+| The authenticator secret | in `users.totp_secret`: encrypted with AES-256-GCM when you give an `encryptionKey`, else as base64 |
+| API keys | the SHA-256 hash only, and the first characters as a hint |
 | Passkeys | the public key and a counter |
 
 A copy of the database therefore cannot be used to sign in as anyone: not as a session, not as a link, and not by
-reading passwords. The authenticator secret is the exception. It has to be read back to check a code, so it is not
-hashed, and someone with the database can make codes for the accounts that have it on. They would still need the
-password. If that matters to you, keep the database file and its backups as private as you would a key.
+reading passwords. The authenticator secret is the exception. It has to be read back to check a code, so it cannot be
+hashed. Give `createAuth` an `encryptionKey` and it is stored encrypted:
+
+```ts
+createAuth(db, { /* … */ encryptionKey: process.env.AUTH_KEY });
+```
+
+The key is a secret of your app, 32 characters or more, kept outside the database. With it, a copy of the database
+alone cannot make codes. Secrets that were stored before are encrypted when `createAuth` runs. Keep the key: once
+secrets are encrypted, `createAuth` throws at the start when it is given another key or none, because every code
+would be refused.
+
+Without a key, someone with the database can make codes for the accounts that have two-factor on. They would still
+need the password.
 
 ## What is limited
 
@@ -30,11 +42,29 @@ password. If that matters to you, keep the database file and its backups as priv
 | A code-step ticket | 5 minutes, once |
 | A provider flow | 10 minutes, once, tied to one browser |
 | A passkey challenge | 5 minutes, once |
-| A session | 30 days |
+| A session | 30 days, or the `days` of [`sessions`](sessions.md#how-long-a-session-lasts) |
+| Signing up | 5 per email and 20 per address per hour |
+| A sign-in code by email | 15 minutes, once; 5 wrong codes lock the email like wrong passwords |
+| Asking to change the email | 5 per account per hour |
 
-The limits are kept in memory, so a restart clears them, and several server processes each have their own. Per-email
-locking is what stops guessing one account's password, and it holds in one process. If you run several, put a limit
-on the login in front of them.
+By default the limits are kept in memory, so a restart clears them, and several server processes each have their
+own. `databaseLimits` keeps them in the `auth_limits` table instead, so they outlast a restart and every process
+that opens the same database shares them:
+
+```ts
+import { databaseLimits } from 'brace-auth';
+
+const limits = databaseLimits(db);
+const auth = createAuth(db, { /* … */ limits });
+const passkeys = createPasskeys(db, { /* … */ limits });
+```
+
+Use it whenever you run more than one process. It costs one small write per counted request. `limits` takes any
+function `(name, { max, windowMs }) => { hit, blocked, clear }`, so a store of your own fits too; it has to answer
+at once, not with a promise.
+
+The tickets of the two-factor code step and the challenges of passkeys are still kept in memory for their five
+minutes, so with several processes the two steps of such a login have to reach the same one.
 
 ## What the answers do not give away
 
@@ -53,7 +83,7 @@ Creating accounts is not open: only [`newAccount`](hooks.md#newaccounthow) makes
   no use.
 - A magic link, a provider and an invite that resets a password stand in for the password only: the code is still
   asked, unless a passkey that checked the person was used.
-- A reset ends all the user's sessions and removes their passkeys.
+- A reset ends all the user's sessions and removes their passkeys and API keys.
 - Enabling or disabling two-factor, removing a passkey or unlinking a provider asks for the password (or a session under 10 minutes old for accounts without one) and ends the account's other sessions and pending login tickets.
 
 ## Providers
@@ -66,11 +96,12 @@ tenant you do not control.
 
 ## What is not here
 
-- **Password checks beyond length.** Passwords must be 8 to 200 characters. There is no list of common passwords and no
-  check against breaches. Add one in front of the routes if you need it.
+- **Password checks beyond length, unless you ask.** Passwords must be 8 to 200 characters. A check against known
+  breaches is one line: [`checkPassword: breachedPassword()`](accounts.md#checking-passwords).
+- **A captcha.** Public forms are protected by limits, by email verification and by a honeypot field; see
+  [Keeping bots out](accounts.md#keeping-bots-out) for adding a challenge of your own.
 - **Email.** The library writes the text of a link; your `send` sends it and you keep it from being intercepted.
 - **Roles.** The library says who someone is. What they may do is yours; see [Recipes](recipes.md#add-roles-through-newaccount).
-- **A shared limiter.** See above.
 
 ## On the client
 

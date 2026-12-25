@@ -1,18 +1,20 @@
 # API
 
-Every export of the package and every route it adds. There are two entry points:
+Every export of the package and every route it adds. There are three entry points:
 
-- `brace-auth` has the parts that need no Hono: passwords, tokens, two-factor, invites, the tables.
+- `brace-auth` has the parts that need no Hono: passwords, tokens, two-factor, invites, API keys, the tables.
 - `brace-auth/hono` has the routers: `createAuth`, `createPasskeys` and `createOAuth`.
+- `brace-auth/client` has typed calls to the routes: `createClient`, `needsCode` and `AuthError`; see
+  [Client and OpenAPI](client.md).
 
-Both are ESM only. The types are exported too; this page names the values.
+All are ESM only. The types are exported too; this page names the values.
 
 ## `brace-auth/hono`
 
 ### `createAuth`
 
-`createAuth<U>(db, options)` makes the router for logging in, setup, invites, two-factor, reset links and magic
-links, and gives back `{ routes, … }`. `U` is your account type: `{ id, email }` and the [`columns`](hooks.md#columns)
+`createAuth<U>(db, options)` makes the router for logging in, setup, signing up, invites, two-factor, emailed links,
+sessions and the account page, and gives back `{ routes, … }`. `U` is your account type: `{ id, email }` and the [`columns`](hooks.md#columns)
 you named. Every option is described in [Hooks](hooks.md).
 
 | Option | Required | |
@@ -25,10 +27,18 @@ you named. Every option is described in [Hooks](hooks.md).
 | `passwordLogin` | | `true` unless you turn it off |
 | `providers`, `passkeys`, `status` | | Extra keys for `GET /status` |
 | `external(request)` | | A login that happened outside |
-| `links` | | `{ tokens, magic, url, send }`, for reset links and magic links |
+| `links` | | `{ tokens, magic, codes, url, send }`, for reset links, magic links, sign-in codes, and verifying a sign-up or a new email |
 | `addressOf(c)` | | The client's address, for limits |
 | `onEvent(c, event)` | | The audit hook |
 | `session` | | How the token travels: `bearerSession` (the default) or `cookieSession()`; see [Sessions](sessions.md#cookie-sessions) |
+| `sessions` | | `{ days, renew }`: how long a session lasts; see [Sessions](sessions.md#how-long-a-session-lasts) |
+| `limits` | | Where the limits are kept: `memoryLimits` (the default) or `databaseLimits(db)` |
+| `encryptionKey` | | Encrypts the authenticator secrets; see [Security](security.md#what-is-stored) |
+| `checkPassword(password, { email })` | | What is wrong with a new password, or `null`; `breachedPassword()` is one |
+| `signUp` | | `true` or `{ verify, honeypot }`; see [Accounts](accounts.md#signing-up) |
+| `changeEmail` | | `true` adds `POST /email`, confirmed by a link to the new address |
+| `mayDeleteAccount(user)` | | Whether a user may delete their own account |
+| `apiKeys` | | `true` adds the `/api-keys` routes |
 
 What it gives back:
 
@@ -47,6 +57,12 @@ What it gives back:
 | `confirm(c, user, password)` | Asks a signed-in user for their password again; `null` when proved |
 | `revokeOtherSessions(userId, currentToken?)` | Ends the account's other sessions and pending login tickets |
 | `revokeTickets(userId)` | Drops any pending two-factor login tickets of the account |
+| `sessionOf(c)` | The session of a request: its id, its times and `impersonatedBy` |
+| `sessions(userId)`, `revokeSession(id, userId?)` | The open sessions of an account, and ending one |
+| `apiKeys`, `userForApiKey(key)` | The key store, and the user of a key; see [API keys](api-keys.md) |
+| `ban(userId, reason?)`, `unban(userId)`, `banned(userId)` | Shutting an account out; see [Admin](admin.md#banning) |
+| `impersonate(c, admin, userId, { minutes })` | A short session as another user; see [Admin](admin.md#signing-in-as-a-user) |
+| `removeAccount(userId)` | Deletes an account and everything of it the library keeps |
 
 ### Sessions
 
@@ -57,7 +73,8 @@ What it gives back:
 
 ### `createPasskeys`
 
-`createPasskeys(db, options)` gives `{ routes, enabled }`. The options are shown in [Passkeys](passkeys.md#adding-the-router).
+`createPasskeys(db, options)` gives `{ routes, enabled }`. The options are shown in [Passkeys](passkeys.md#adding-the-router);
+`limits` is as in `createAuth`.
 
 ### `createOAuth`
 
@@ -75,6 +92,9 @@ What it gives back:
 | `hashToken(token)` | The SHA-256 hex that tokens are stored as |
 | `bearer(header)` | The token out of an `Authorization: Bearer …` header, or `undefined` |
 | `emailSchema`, `passwordSchema` | [valibot](https://valibot.dev) schemas: a trimmed, lowercased email; 8 to 200 characters |
+| `breachedPassword(options?)` | A `checkPassword` that asks Have I Been Pwned; see [Accounts](accounts.md#checking-passwords) |
+| `secretBox(secret, purpose?)` | `seal(buffer)` and `open(text)` with AES-256-GCM and a key made from your secret; what encrypts the authenticator secrets |
+| `createApiKeys(db)` | The store of [API keys](api-keys.md#making-them-yourself): `issue`, `verify`, `list`, `revoke`, `revokeAll` |
 | `createTokens(db)` | Single-use tokens: `issue`, `find`, `consume`, `revoke`; see [Invites and links](invites-and-links.md#tokens-on-their-own) |
 | `lifetimes` | Minutes each kind of token lasts: `reset` 30, `magic` 15, `verify` 1440, `exchange` 2 |
 | `createInvites(db, { days })` | `issue`, `find`, `get`, `list`, `revoke`; see [Invites and links](invites-and-links.md#invites) |
@@ -83,7 +103,7 @@ What it gives back:
 
 | Export | |
 | --- | --- |
-| `createTwoFactor(db, realm)` | The logic without routes; see [Two-factor](two-factor.md#on-its-own) |
+| `createTwoFactor(db, realm, { key }?)` | The logic without routes; see [Two-factor](two-factor.md#on-its-own) |
 | `totp(secret, step)` | The six-digit code of RFC 6238 for a 30-second step |
 | `base32(bytes)` | How an authenticator app takes a secret |
 | `maxFailures`, `lockMinutes` | The login lock: 5 and 15 |
@@ -95,9 +115,12 @@ What it gives back:
 
 | Export | |
 | --- | --- |
-| `createTables(db)` | Makes every table with `IF NOT EXISTS`; see [Database](database.md) |
+| `createTables(db)` | Makes every table with `IF NOT EXISTS`, and upgrades the ones of an earlier version; see [Database](database.md) |
+| `upgradeTables(db)`, `missingColumns(db)` | Adds the columns an earlier version lacks, and names them; see [Migrations](database.md#migrations) |
 | `userRealm` | The realm of the `users` tables |
 | `createLimiter({ max, windowMs })` | A limit in memory: `hit(key)` gives seconds to wait or 0, `blocked(key)`, `clear(key)` |
+| `memoryLimits`, `databaseLimits(db)` | What `limits` takes: every limit in memory, or in the `auth_limits` table; see [Security](security.md#what-is-limited) |
+| `openApi(options?)` | The routes as a fragment of an OpenAPI 3.1 document; see [Client and OpenAPI](client.md#openapi) |
 
 ### Providers and passkeys
 
@@ -119,12 +142,12 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 
 | Route | Needs | Answers |
 | --- | --- | --- |
-| `GET /status` | | `setupRequired`, and `providers`, `passkeys`, `passwordReset`, `magicLinks`, `outside` when they apply |
+| `GET /status` | | `setupRequired`, and `providers`, `passkeys`, `passwordReset`, `magicLinks`, `emailCodes`, `signUp`, `outside` when they apply |
 | `POST /setup` | | `201 { token, user }` for the first account; `409 setup_done` after |
 | `POST /login` | | `{ token, user }` or `{ twoFactor: true, ticket }`; with cookie sessions every `token` is left out and a cookie is set |
 | `POST /login/code` | ticket | `{ token, user }` |
 | `POST /logout` | token | `204` |
-| `GET /me` | token | `{ user, …me(user), twoFactor: { enabled, required } }` |
+| `GET /me` | token | `{ user, …me(user), twoFactor: { enabled, required } }`, and `impersonatedBy` in such a session |
 | `GET /two-factor` | token | The state and any setup in progress |
 | `POST /two-factor/setup` | token | `{ secret, uri, qr }` |
 | `POST /two-factor/enable` | token, code, password | `{ backupCodes }` |
@@ -136,6 +159,20 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 | `POST /password-reset/confirm` | | `{ ok }` |
 | `POST /magic-link` | | `202 { ok }` |
 | `POST /magic-link/confirm` | | `{ token, user }` or `{ twoFactor, ticket }` |
+| `POST /email-code` | | `202 { ok }` |
+| `POST /email-code/confirm` | | `{ token, user }` or `{ twoFactor, ticket }` |
+| `POST /signup` | | `202 { ok }` with verification, else `201 { token, user }` |
+| `POST /signup/confirm` | token of the link, password | `201 { token, user }` |
+| `POST /password` | token, password | `204` |
+| `POST /email` | token, password | `202 { ok }` |
+| `POST /email/confirm` | | `{ ok, user }` |
+| `POST /account/delete` | token, password | `204` |
+| `GET /sessions` | token | The user's open sessions |
+| `DELETE /sessions` | token | `204`; ends the others |
+| `DELETE /sessions/:id` | token | `204` |
+| `GET /api-keys` | token | The user's API keys |
+| `POST /api-keys` | token, password | `201` with `key`, shown once |
+| `DELETE /api-keys/:id` | token | `204` |
 
 ### `createPasskeys`
 
@@ -166,16 +203,19 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 400 | `invalid` | The body failed its schema; `issues` says where |
+| 400 | `invalid` | The body failed its schema, or `checkPassword` refused the password; `issues` says where |
 | 400 | `invalid_code` | A wrong code when changing two-factor |
 | 400 | `oauth_failed` | A provider flow failed |
 | 401 | `unauthorized` | No token, or an unknown or expired one |
 | 401 | `invalid_credentials` | A wrong password or an unknown email, which look the same |
 | 401 | `invalid_code`, `login_expired` | A wrong code, or a ticket that ran out |
 | 401 | `passkey_failed` | A passkey was not accepted |
-| 403 | `refused`, `no_account` | `newAccount` returned `null` |
+| 403 | `refused`, `no_account` | `newAccount` or `mayDeleteAccount` said no, or a honeypot was filled |
+| 403 | `banned` | The account is banned; told only after the right password or link |
+| 403 | `impersonating` | An admin signed in as the user tried something that asks for the password |
 | 403 | `sign_in_again` | Passwordless accounts need a session under 10 minutes old for sensitive changes |
 | 404 | `not_found` | An unknown invite, link or provider |
 | 404 | `password_login_off` | `passwordLogin` is `false` |
+| 409 | `setup_required` | Signing up before the first account was made at `/setup` |
 | 409 | `setup_done`, `email_taken`, `already_enabled`, `not_enabled`, `no_setup`, `last_sign_in` | The state does not allow it |
 | 429 | `too_many_attempts` | Locked or limited; `Retry-After` says for how many seconds |

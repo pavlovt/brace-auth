@@ -252,21 +252,21 @@ describe('two-factor', () => {
 		const step = Math.floor(Date.now() / 30_000);
 
 		// Session > 10 minutes old is rejected with 403 sign_in_again
-		db.prepare('UPDATE sessions SET expires_at = ?').run(new Date(Date.now() + 29 * 86_400_000).toISOString());
+		db.prepare('UPDATE sessions SET created_at = ?').run(new Date(Date.now() - 86_400_000).toISOString());
 		expect((await call(host, 'POST', '/auth/two-factor/enable', { code: totp(secret, step) }, t1)).status).toBe(403);
 		expect((await call(host, 'GET', '/auth/me', undefined, t2)).status).toBe(200);
 
 		// Fresh session succeeds and revokes t2
-		db.prepare('UPDATE sessions SET expires_at = ?').run(new Date(Date.now() + 30 * 86_400_000).toISOString());
+		db.prepare('UPDATE sessions SET created_at = ?').run(new Date(Date.now()).toISOString());
 		const enabled = await call(host, 'POST', '/auth/two-factor/enable', { code: totp(secret, step) }, t1);
 		expect(enabled.status).toBe(200);
 		expect((await call(host, 'GET', '/auth/me', undefined, t1)).status).toBe(200);
 		expect((await call(host, 'GET', '/auth/me', undefined, t2)).status).toBe(401);
 
 		const { backupCodes } = (await enabled.json()) as { backupCodes: string[] };
-		db.prepare('UPDATE sessions SET expires_at = ?').run(new Date(Date.now() + 29 * 86_400_000).toISOString());
+		db.prepare('UPDATE sessions SET created_at = ?').run(new Date(Date.now() - 86_400_000).toISOString());
 		expect((await call(host, 'POST', '/auth/two-factor/disable', { code: backupCodes[0] }, t1)).status).toBe(403);
-		db.prepare('UPDATE sessions SET expires_at = ?').run(new Date(Date.now() + 30 * 86_400_000).toISOString());
+		db.prepare('UPDATE sessions SET created_at = ?').run(new Date(Date.now()).toISOString());
 		expect((await call(host, 'POST', '/auth/two-factor/disable', { code: backupCodes[0] }, t1)).status).toBe(204);
 	});
 });
@@ -456,12 +456,12 @@ describe('passkeys', () => {
 		expect((await call(host, 'POST', '/auth/passkeys', { response: { id: 'cred-np', response: { clientDataJSON: clientData(challenge) } }, name: 'Key' }, t1)).status).toBe(201);
 
 		// Stale session (> 10 min) gets 403 sign_in_again
-		db.prepare('UPDATE sessions SET expires_at = ?').run(new Date(Date.now() + 29 * 86_400_000).toISOString());
+		db.prepare('UPDATE sessions SET created_at = ?').run(new Date(Date.now() - 86_400_000).toISOString());
 		expect((await call(host, 'DELETE', '/auth/passkeys/cred-np', undefined, t1)).status).toBe(403);
 		expect((await call(host, 'GET', '/auth/me', undefined, t2)).status).toBe(200);
 
 		// Fresh session removes the passkey and revokes t2
-		db.prepare('UPDATE sessions SET expires_at = ?').run(new Date(Date.now() + 30 * 86_400_000).toISOString());
+		db.prepare('UPDATE sessions SET created_at = ?').run(new Date(Date.now()).toISOString());
 		expect((await call(host, 'DELETE', '/auth/passkeys/cred-np', undefined, t1)).status).toBe(204);
 		expect((await call(host, 'GET', '/auth/me', undefined, t1)).status).toBe(200);
 		expect((await call(host, 'GET', '/auth/me', undefined, t2)).status).toBe(401);
@@ -575,12 +575,12 @@ describe('providers', () => {
 		expect((await call(host, 'POST', '/auth/oauth/github/finish', { callbackUrl: `https://app.test/login/oauth/github/callback?state=${state}&code=1`, binding: linkGh.binding })).status).toBe(200);
 
 		// Make p1 older than 10 minutes -> 403 sign_in_again
-		db.prepare('UPDATE sessions SET expires_at = ? WHERE expires_at > ?').run(new Date(Date.now() + 29 * 86_400_000).toISOString(), new Date().toISOString());
+		db.prepare('UPDATE sessions SET created_at = ? WHERE expires_at > ?').run(new Date(Date.now() - 86_400_000).toISOString(), new Date().toISOString());
 		expect((await call(host, 'DELETE', '/auth/identities/github', undefined, p1)).status).toBe(403);
 		expect((await call(host, 'GET', '/auth/me', undefined, p2)).status).toBe(200);
 
 		// Make p1 fresh again -> succeeds and revokes p2
-		db.prepare('UPDATE sessions SET expires_at = ?').run(new Date(Date.now() + 30 * 86_400_000).toISOString());
+		db.prepare('UPDATE sessions SET created_at = ?').run(new Date(Date.now()).toISOString());
 		expect((await call(host, 'DELETE', '/auth/identities/github', undefined, p1)).status).toBe(204);
 		expect((await call(host, 'GET', '/auth/me', undefined, p1)).status).toBe(200);
 		expect((await call(host, 'GET', '/auth/me', undefined, p2)).status).toBe(401);

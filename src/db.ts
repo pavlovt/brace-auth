@@ -35,9 +35,9 @@ export const userRealm: Realm = {
 };
 
 /**
- * Makes the tables of the user realm. Every statement is `IF NOT EXISTS`. `users` has no columns of the app's own,
- * such as a role: add them with `ALTER TABLE users ADD COLUMN`, and name them in `createAuth`'s `columns`.
- * brace-cms makes the same tables itself, so for it this is only a reference and for the tests.
+ * Makes the tables of the user realm. Every statement is `IF NOT EXISTS`, and tables made by an earlier version get
+ * the columns they lack, so it is safe to run at every start. `users` has no columns of the app's own, such as a role:
+ * add them with `ALTER TABLE users ADD COLUMN`, and name them in `createAuth`'s `columns`.
  */
 export function createTables(db: Db) {
 	db.exec(`
@@ -49,12 +49,20 @@ export function createTables(db: Db) {
 			totp_secret TEXT,
 			totp_enabled_at TEXT,
 			totp_step INTEGER,
-			backup_codes TEXT CHECK (backup_codes IS NULL OR json_valid(backup_codes))
+			backup_codes TEXT CHECK (backup_codes IS NULL OR json_valid(backup_codes)),
+			banned_at TEXT,
+			ban_reason TEXT
 		);
 		CREATE TABLE IF NOT EXISTS sessions (
 			token_hash TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-			expires_at TEXT NOT NULL
+			expires_at TEXT NOT NULL,
+			id TEXT,
+			created_at TEXT,
+			last_used_at TEXT,
+			user_agent TEXT,
+			address TEXT,
+			impersonated_by TEXT
 		);
 		CREATE TABLE IF NOT EXISTS invites (
 			id TEXT PRIMARY KEY,
@@ -109,5 +117,57 @@ export function createTables(db: Db) {
 			last_used_at TEXT
 		);
 		CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys (user_id);
+	`);
+	upgradeTables(db);
+}
+
+/** The columns that came after 0.3.0, by table. */
+const added: Record<string, Record<string, string>> = {
+	users: { banned_at: 'TEXT', ban_reason: 'TEXT' },
+	sessions: { id: 'TEXT', created_at: 'TEXT', last_used_at: 'TEXT', user_agent: 'TEXT', address: 'TEXT', impersonated_by: 'TEXT' },
+};
+
+/** The columns that came after 0.3.0 and a database does not have yet, as `table.column`. */
+export function missingColumns(db: Db): string[] {
+	const missing: string[] = [];
+	for (const [table, columns] of Object.entries(added)) {
+		const have = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((row) => row.name));
+		for (const name of Object.keys(columns)) if (!have.has(name)) missing.push(`${table}.${name}`);
+	}
+	return missing;
+}
+
+/**
+ * Brings tables made by an earlier version up to this one: adds the columns that are missing, makes the tables that
+ * came later (`api_keys`, `auth_limits`), and gives the sessions that were open an id and a start. `createTables`
+ * runs it, and it changes nothing when there is nothing to add.
+ */
+export function upgradeTables(db: Db) {
+	for (const missing of missingColumns(db)) {
+		const [table, name] = missing.split('.');
+		db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${added[table][name]}`);
+	}
+	db.exec(`
+		UPDATE sessions SET id = lower(hex(randomblob(16))) WHERE id IS NULL;
+		UPDATE sessions SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', expires_at, '-30 days') WHERE created_at IS NULL;
+		CREATE TABLE IF NOT EXISTS api_keys (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+			key_hash TEXT NOT NULL UNIQUE,
+			name TEXT NOT NULL,
+			hint TEXT NOT NULL,
+			data TEXT CHECK (data IS NULL OR json_valid(data)),
+			created_at TEXT NOT NULL,
+			last_used_at TEXT,
+			expires_at TEXT
+		);
+		CREATE INDEX IF NOT EXISTS api_keys_user ON api_keys (user_id);
+		CREATE TABLE IF NOT EXISTS auth_limits (
+			key TEXT PRIMARY KEY,
+			count INTEGER NOT NULL,
+			until INTEGER NOT NULL
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS sessions_id ON sessions (id);
+		CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
 	`);
 }

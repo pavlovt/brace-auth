@@ -15,11 +15,13 @@ additive.
   Done when kvesto signs in only through brace-auth and its dashboard works on a migrated database.
 - **A table-names option.** kvesto already has a `users` table of its own.
 - **An `onAccountCreated` hook**, for what an app does after an account exists, such as a workspace membership.
-- **An OpenAPI fragment** of the routes, to merge into an app's own document.
 - **Email texts the app can override**; today they are fixed English.
-- **`brace-auth/client`**: typed fetch helpers for admin apps.
 - **`brace-auth/svelte`**: login, accept-invite, reset and two-factor components, with the app's own strings and CSS
   variables.
-- **Visitor accounts** (sign-up, verification, profile) as a second router on the same realm model; they are in
-  brace-cms today.
+- **Visitor accounts** as a second router on the same realm model; they are in brace-cms today. Sign-up and
+  verification for the user realm came in 0.4.0.
+- **Tickets and passkey challenges in the database**, so the two steps of a login can reach different processes. The
+  limits can be shared since 0.4.0.
+- **Postgres and MySQL.** The library is synchronous and its SQL is SQLite's, so this means an async storage
+  interface and a dialect layer: a release of its own.
 - **Tests on better-sqlite3 and Node 20**, which `Db` allows but CI does not run yet.

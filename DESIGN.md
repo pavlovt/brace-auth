@@ -31,8 +31,20 @@ with them. Returning `null` refuses: `403 refused` for setup and invites, `no_ac
 ## Sessions are bearer tokens
 
 A login returns a random token; only its SHA-256 is stored. That is what brace-cms's admin does, from its own
-server, so no cookie or CSRF defence is involved. Browser apps that call the API directly want cookie sessions with
-CSRF protection, which come later (see the roadmap).
+server, so no cookie or CSRF defence is involved. Browser apps that call the API directly use `cookieSession()`,
+which keeps the same token in an `HttpOnly` cookie and refuses requests that other sites start.
+
+## Nothing is made before it is proved
+
+A sign-up with verification does not insert an account and mark it unverified. The password's hash waits with the
+emailed token, and the row is made when the link is opened. So there is no column that says whether an email was
+checked, no unverified accounts to clean up, and nobody can hold an address that is not theirs. A new email address
+works the same way: the account keeps the old one until the link sent to the new one is opened.
+
+## What an admin does is not a route
+
+Banning, impersonating and removing an account are functions of `auth`. The library does not know who is an admin,
+so it cannot guard such routes; the app calls the functions from its own, behind its own check.
 
 ## Storage interface
 

@@ -13,6 +13,8 @@ export type SessionTransport = {
 	start(c: Context, token: string): string | undefined;
 	/** Told that the session of the request has ended. */
 	end(c: Context): void;
+	/** Told that the session of the request was renewed, so what the client keeps can last as long. */
+	renew?(c: Context, token: string): void;
 	/** Whether the request must be refused before its route runs, as one that another site started. Answered with `403 cross_site`. */
 	refuses?(c: Context): boolean;
 };
@@ -69,6 +71,10 @@ export function cookieSession({ name = 'session', path = '/', days = 30, sameSit
 		},
 		end(c) {
 			deleteCookie(c, name, { path, secure: overHttps(c) });
+		},
+		renew(c, token) {
+			// only the cookie that carried it: a client that sent a header keeps its own token
+			if (getCookie(c, name) === token) setCookie(c, name, token, { path, httpOnly: true, sameSite, secure: overHttps(c), maxAge: days * 86_400 });
 		},
 		refuses(c) {
 			if (safeMethods.has(c.req.method)) return false;

@@ -5,7 +5,7 @@ import { hashToken } from './crypto.ts';
 import { bearerSession, type SessionTransport } from './session.ts';
 import type { Db, Realm } from './db.ts';
 import type { Account, AuthEvent } from './events.ts';
-import { createLimiter } from './limits.ts';
+import { memoryLimits, type Limits } from './limits.ts';
 import { libraryWebAuthn, type StoredPasskey, type WebAuthn } from './webauthn.ts';
 
 /** A stored passkey; the column that names its account depends on the realm. */
@@ -32,6 +32,7 @@ export function createPasskeys(
 		addressOf,
 		onEvent,
 		session = bearerSession,
+		limits = memoryLimits,
 	}: {
 		/** `auth.passkeys` or `visitors.passkeys`; without it there are none. */
 		settings: { rpId: string; rpName: string; origins: string[] } | undefined;
@@ -54,6 +55,8 @@ export function createPasskeys(
 		onEvent?: (c: Context, event: AuthEvent) => void;
 		/** How a session's token travels: give `auth.session` when `createAuth` has one of its own. */
 		session?: SessionTransport;
+		/** Where the limits are kept. The default is this process's memory; `databaseLimits(db)` shares them. */
+		limits?: Limits;
 	},
 ) {
 	const table = realm.passkeys;
@@ -94,7 +97,7 @@ export function createPasskeys(
 	const used = db.prepare(`UPDATE ${table} SET counter = ?, last_used_at = ? WHERE credential_id = ?`);
 	const remove = db.prepare(`DELETE FROM ${table} WHERE credential_id = ? AND ${column} = ?`);
 	const deleteOtherSessions = db.prepare(`DELETE FROM ${realm.sessions} WHERE ${column} = ? AND token_hash != ?`);
-	const perAddress = createLimiter({ max: 30, windowMs: 600_000 });
+	const perAddress = limits(`passkey.${realm.subject}`, { max: 30, windowMs: 600_000 });
 
 	const signedIn = (c: Context) => {
 		const token = session.read(c);

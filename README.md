@@ -1,14 +1,19 @@
 # brace-auth
 
-Sign-in for [Hono](https://hono.dev) apps on SQLite: passwords, two-factor login, invites, password reset, magic
-links, passkeys and sign-in with providers. Your app keeps its roles, permissions and mail; the library keeps the
+Sign-in for [Hono](https://hono.dev) apps on SQLite: passwords, sign-up, two-factor login, invites, password reset,
+magic links, passkeys, sign-in with providers and API keys. Your app keeps its roles, permissions and mail; the library keeps the
 accounts, sessions and the checks.
 
 Extracted from [brace-cms](https://github.com/pavlovt/brace-cms), whose admin signs in with it. MIT.
 
-- **Passwords** with scrypt, a lock after five failures, and limits per address.
+- **Passwords** with scrypt, a lock after five failures, limits per address that processes can share, and an
+  optional check against known breaches.
+- **Sign-up** with email verification and a honeypot, off until you turn it on.
 - **Two-factor** with an authenticator app (TOTP), QR code and ten backup codes.
-- **Invites, password reset and magic links** as hashed, single-use tokens.
+- **Invites, password reset, magic links and sign-in codes** as hashed, single-use tokens.
+- **The account page**: change the password or the email, list and end sessions, delete the account.
+- **API keys**, and for admins: ban, end sessions, sign in as a user.
+- **A typed client** (`brace-auth/client`) and an OpenAPI fragment of the routes.
 - **Passkeys** as a second factor or on their own (WebAuthn, through `@simplewebauthn/server`).
 - **Providers** (Google, Microsoft, GitHub, Apple, any OIDC) with PKCE and a nonce, through `oauth4webapi`.
 - **Any SQLite**: `node:sqlite` or better-sqlite3, through a three-method interface.
@@ -65,6 +70,11 @@ export default app;
 | `onEvent(c, event)` | Every sign-in, failure and change, for the app's audit log. |
 | `external(request)` | Who a request is from when something else knows, such as a login proxy. |
 | `session` | How the token travels: a bearer token, or `cookieSession()` for an `HttpOnly` cookie with a cross-site check. |
+| `sessions` | How long a session lasts, and whether using it renews it. |
+| `signUp`, `changeEmail`, `mayDeleteAccount(user)`, `apiKeys` | Sign-up, changing the email, deleting one's own account and the routes for API keys; each is off without it. |
+| `checkPassword(password)` | What is wrong with a new password; `breachedPassword()` asks Have I Been Pwned. |
+| `limits` | Where the limits are kept: memory, or `databaseLimits(db)` to share them. |
+| `encryptionKey` | Stores the authenticator secrets encrypted. |
 | `twoFactorRequired()` | Whether every user has to turn on two-factor login. |
 | `providers`, `passkeys`, `status` | What the login page offers, from `GET /status`. |
 
@@ -74,11 +84,14 @@ opaque JSON `data` (brace-cms stores `{ role }`); `newAccount` gets it back when
 ## Entry points
 
 **`brace-auth`**: `hashPassword`, `verifyPassword`, `hashToken`, `totp`, `base32`, `bearer`, `emailSchema`,
-`passwordSchema`, `createLimiter`, `qrSvg`, `createTables`, `createTokens`, `createInvites`, `createTwoFactor`, the
+`passwordSchema`, `breachedPassword`, `createLimiter`, `databaseLimits`, `qrSvg`, `createTables`, `upgradeTables`,
+`createTokens`, `createInvites`, `createTwoFactor`, `createApiKeys`, `openApi`, the
 provider client (`libraryClient`, `appleClientSecret`) and the WebAuthn client (`libraryWebAuthn`), and the types
 `Db`, `SqlValue`, `Realm` and `userRealm`.
 
 **`brace-auth/hono`**: `createAuth`, `createPasskeys` and `createOAuth`, each returning Hono `routes`.
+
+**`brace-auth/client`**: `createClient`, typed calls to the routes for a browser app or another server.
 
 The tests in `test/` show each of them in use.
 
@@ -88,7 +101,8 @@ The library talks to SQLite through `Db`: `prepare(sql)` giving `run`, `get` and
 `node:sqlite`'s `DatabaseSync` and better-sqlite3's `Database` fit, and the library never imports either. It never
 binds a boolean, which better-sqlite3 refuses.
 
-`createTables(db)` makes `users`, `sessions`, `invites`, `auth_tokens`, `auth_flows`, `identities` and `passkeys`.
+`createTables(db)` makes `users`, `sessions`, `invites`, `auth_tokens`, `auth_flows`, `identities`, `passkeys`,
+`api_keys` and `auth_limits`, and adds the columns that tables of an earlier version lack.
 Add your own columns with `ALTER TABLE users ADD COLUMN`. See [DESIGN.md](DESIGN.md).
 
 ## Documentation
@@ -97,4 +111,6 @@ Guides, recipes and the full API are at <https://pavlovt.github.io/brace-auth/>.
 
 ## Status
 
-0.3.0. The API is what brace-cms needs today, with cookie sessions for browser apps; see [ROADMAP.md](ROADMAP.md) for what comes next.
+0.4.0. It began as what brace-cms needs, and now has what a public app needs too: sign-up, the account page, API
+keys and a client. See [Migrations](docs/guide/database.md#migrations) for upgrading from 0.3, and [ROADMAP.md](ROADMAP.md) for what
+comes next.

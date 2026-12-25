@@ -25,13 +25,14 @@ newAccount: (how) => {
 | `{ via: 'setup' }` | `POST /auth/setup`, the first account on an empty database |
 | `{ via: 'invite', data }` | An invite is accepted. `data` is what you gave to `invites.issue`. |
 | `{ via: 'provider', provider }` | Someone signs in through a [provider](providers.md) and has no account yet |
+| `{ via: 'signup' }` | Someone [signs up](accounts.md#signing-up), when `signUp` is on |
 
 The returned columns go into the `INSERT` beside the id, email and password. They must be columns of `users` that you
 added with `ALTER TABLE`; see [your own columns](database.md#your-own-columns). The library does not rely on a column
 default: with `role TEXT NOT NULL DEFAULT 'admin'`, a path you forgot would silently make admins, but here the hook
 runs for every path and you say what each gets.
 
-Returning `null` answers `403 refused` on setup and invite, and `403 no_account` for a provider.
+Returning `null` answers `403 refused` on setup, invite and sign-up, and `403 no_account` for a provider.
 
 ## `me(user)`
 
@@ -88,9 +89,16 @@ The actions:
 | `auth.login` | A session was started |
 | `auth.logout` | A session was ended |
 | `user.join` | An account was made by an invite or a provider |
+| `user.signup`, `auth.signup_requested`, `auth.signup_refused` | An account was made by signing up; a sign-up was asked for; a honeypot was filled |
+| `user.delete` | Someone deleted their own account |
 | `user.password_reset` | An invite for an existing account set a password |
 | `auth.password_reset` | A reset link set a password |
-| `auth.link_requested` | A reset or magic link was asked for, with the `kind` in `details` |
+| `auth.link_requested` | A reset link, a magic link or a sign-in code was asked for, with the `kind` in `details` |
+| `auth.password_change` | The password was changed while signed in |
+| `auth.email_change_requested`, `auth.email_change` | A new email address was asked for; it was confirmed, with the old one as `was` in `details` |
+| `auth.session_revoked`, `auth.sessions_revoked` | Someone ended one of their sessions, or all the others |
+| `auth.api_key_added`, `auth.api_key_removed` | API keys made and removed through the routes |
+| `auth.impersonate` | An admin started a session as the subject |
 | `auth.two_factor_setup`, `auth.two_factor_enable`, `auth.two_factor_disable`, `auth.backup_codes`, `auth.two_factor_failed` | Changes to two-factor |
 | `auth.passkey_added`, `auth.passkey_removed` | Passkeys. For another realm the prefix is the realm's `event.prefix`. |
 | `auth.identity_linked`, `auth.identity_unlinked` | Providers linked to an account |
@@ -110,8 +118,9 @@ send: (to, subject, text) => void mailer.send({ to, subject, text }).catch((e) =
 
 ## `links.url(kind, token)`
 
-The address in the email. `kind` is `'reset'` or `'magic'`. Put the token in a page of yours, not on the API, so the
-page can call the confirm route.
+The address in the email. `kind` is `'reset'`, `'magic'`, `'verify'` for a [sign-up](accounts.md#with-verification) or
+`'email'` for a [new email address](accounts.md#changing-the-email). Put the token in a page of yours, not on the API,
+so the page can call the confirm route of that kind.
 
 ## `twoFactorRequired()`
 
@@ -149,6 +158,42 @@ and [Passkeys](passkeys.md).
 How a session's token travels. Without it the token is in the answer and comes back as a bearer token.
 `cookieSession()` keeps it in an `HttpOnly` cookie, for a browser app that calls the API itself; see
 [Sessions](sessions.md#cookie-sessions).
+
+## `sessions`
+
+`{ days, renew }`: how long a session lasts and whether using it starts that time again; see
+[Sessions](sessions.md#how-long-a-session-lasts).
+
+## `limits`
+
+Where the limits are kept. The default is the memory of the process; `databaseLimits(db)` shares them between
+processes; see [Security](security.md#what-is-limited).
+
+## `encryptionKey`
+
+A secret of your app, 32 characters or more. With it the authenticator secrets are stored encrypted; see
+[Security](security.md#what-is-stored).
+
+## `checkPassword(password, { email })`
+
+Says what is wrong with a new password, or `null`; see [Checking passwords](accounts.md#checking-passwords).
+
+## `signUp`
+
+`true`, or `{ verify, honeypot }`, lets anyone make an account; see [Signing up](accounts.md#signing-up).
+
+## `changeEmail`
+
+`true` lets users [change their email address](accounts.md#changing-the-email). It needs `links`.
+
+## `mayDeleteAccount(user)`
+
+Whether this user may delete their own account. Without it nobody may; see
+[Deleting the account](accounts.md#deleting-the-account).
+
+## `apiKeys`
+
+`true` adds the routes for users to make their own [API keys](api-keys.md).
 
 ## `issuer`
 

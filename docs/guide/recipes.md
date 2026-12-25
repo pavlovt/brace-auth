@@ -102,10 +102,8 @@ do it before the site is public.
 
 ## End every session of a user
 
-Delete the rows. A session is only a row in `sessions`:
-
 ```ts
-db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+auth.revokeOtherSessions(user.id);
 ```
 
 Do it when you disable an account or change its role, since a session carries nothing but the id and is read fresh on
@@ -113,12 +111,12 @@ every request.
 
 ## Remove someone
 
-`DELETE FROM users WHERE id = ?` removes their sessions, passkeys and invites too, because those reference `users` with `ON DELETE CASCADE`. For that to work, `PRAGMA foreign_keys = ON` must be set on the connection. Linked providers and unused links have no such reference, so remove them yourself:
-
 ```ts
-db.prepare("DELETE FROM identities WHERE owner = 'user' AND owner_id = ?").run(user.id);
-tokens.revoke('user', user.id);   // the `createTokens(db)` you gave to `links`
+auth.removeAccount(user.id);
 ```
+
+It removes the account with its sessions, passkeys, linked providers, API keys and pending links. To shut someone out
+and keep the account, [ban it](admin.md#banning).
 
 ## Test your app
 

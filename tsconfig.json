@@ -15,6 +15,9 @@
       "brace-auth": [
         "./src/index.ts"
       ],
+      "brace-auth/client": [
+        "./src/client.ts"
+      ],
       "brace-auth/hono": [
         "./src/hono.ts"
       ]
