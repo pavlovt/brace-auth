@@ -119,7 +119,7 @@ The library's statements are plain SQL, written once for the three dialects and 
 pool. Drizzle is only how they get there, and an optional peer dependency.
 
 `await createTables(db)` makes `users`, `sessions`, `invites`, `auth_tokens`, `auth_tickets`, `auth_flows`,
-`identities`, `passkeys`, `api_keys` and `auth_limits` in the dialect of the database, and adds the columns that
+`identities`, `passkeys`, `auth_api_keys` and `auth_limits` in the dialect of the database, and adds the columns that
 tables of an earlier version lack. An app that keeps its schema with Drizzle takes the tables from
 `brace-auth/drizzle/pg` (or `/sqlite`, `/mysql`) and lets drizzle-kit make them. See
 [Database](docs/guide/database.md) and [DESIGN.md](DESIGN.md).
@@ -130,7 +130,7 @@ Guides, recipes and the full API are at <https://pavlovt.github.io/brace-auth/>.
 
 ## Status
 
-0.5.0. It began as what brace-cms needs, and now has what a public app needs too: sign-up, the account page, API
+0.6.0. It began as what brace-cms needs, and now has what a public app needs too: sign-up, the account page, API
 keys, a client, and Postgres and MySQL beside SQLite. 0.5 made every call that touches the database asynchronous:
-see [Migrations](docs/guide/database.md#migrations) for upgrading from 0.4, and [ROADMAP.md](ROADMAP.md) for what
+see [Migrations](docs/guide/database.md#migrations) for upgrading from 0.4 or 0.5, and [ROADMAP.md](ROADMAP.md) for what
 comes next.

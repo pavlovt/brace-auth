@@ -2,7 +2,7 @@
 
 A key lets a program call your app in a user's name, without a login: a script, a CI job, another service. A key looks
 like `bk_` and 43 random characters. It is shown once, when it is made, and only its SHA-256 hash is stored in
-`api_keys`.
+`auth_api_keys`.
 
 ## Checking a key
 

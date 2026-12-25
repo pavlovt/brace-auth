@@ -296,7 +296,8 @@ export const tables: TableShape[] = [
 		indexes: { passkeys_user: { columns: ['user_id'] } },
 	},
 	{
-		name: 'api_keys',
+		// not `api_keys`: an app with keys of its own is likely to have a table of that name
+		name: 'auth_api_keys',
 		columns: [
 			column('id', 'id', { primary: true }),
 			column('user_id', 'id', { required: true, references: 'users' }),
@@ -308,7 +309,7 @@ export const tables: TableShape[] = [
 			column('last_used_at', 'string'),
 			column('expires_at', 'string'),
 		],
-		indexes: { api_keys_user: { columns: ['user_id'] } },
+		indexes: { auth_api_keys_user: { columns: ['user_id'] } },
 	},
 	{
 		// what a login keeps between its two steps: the ticket of the code step, and the challenge of a passkey
@@ -416,6 +417,13 @@ export async function upgradeTables(database: Database) {
 	if (!(await columnsOf(db, 'users')).size) return;
 	// 0.4 kept its limits another way; they are only counts, so the table is made anew
 	if ((await columnsOf(db, 'auth_limits')).has('key')) await db.run('DROP TABLE auth_limits', []);
+	// 0.4 and 0.5.0 called the table of API keys `api_keys`, a name an app may have used itself: only a table with
+	// the library's own columns is taken for it
+	const oldKeys = await columnsOf(db, 'api_keys');
+	if (['user_id', 'key_hash', 'hint', 'data'].every((name) => oldKeys.has(name)) && !(await columnsOf(db, 'auth_api_keys')).size) {
+		await db.run('ALTER TABLE api_keys RENAME TO auth_api_keys', []);
+		if (db.dialect !== 'mysql') await db.run('DROP INDEX IF EXISTS api_keys_user', []);
+	}
 	const statements = tableStatements(db.dialect);
 	for (const table of tables) {
 		const have = await columnsOf(db, table.name);

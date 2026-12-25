@@ -16,7 +16,7 @@ by passing their own realm.
 ## Tables
 
 `users`, `sessions`, `invites`, `auth_tokens`, `auth_flows`, `identities` and `passkeys`, named as brace-cms names
-them, and `api_keys`, `auth_tickets` and `auth_limits`, which came later. They are said once, in `tables` of
+them, and `auth_api_keys`, `auth_tickets` and `auth_limits`, which came later. They are said once, in `tables` of
 `db.ts`, as kinds of column; `createTables` writes them in the dialect of the database, and the Drizzle schemas
 repeat them by hand so their columns are typed. A test compares the two. The library never makes a
 table the app didn't ask for, apart from `createTables`; an app with its own `users` table can make the same columns

@@ -106,7 +106,7 @@ export function authTables<T extends Record<string, ColumnBuilderBase> = {}>(use
 		(t) => [index('passkeys_user').on(t.userId)],
 	);
 	const apiKeys = mysqlTable(
-		'api_keys',
+		'auth_api_keys',
 		{
 			id: id('id').primaryKey(),
 			userId: userId(),
@@ -118,7 +118,7 @@ export function authTables<T extends Record<string, ColumnBuilderBase> = {}>(use
 			lastUsedAt: string('last_used_at'),
 			expiresAt: string('expires_at'),
 		},
-		(t) => [index('api_keys_user').on(t.userId)],
+		(t) => [index('auth_api_keys_user').on(t.userId)],
 	);
 	const authTickets = mysqlTable(
 		'auth_tickets',

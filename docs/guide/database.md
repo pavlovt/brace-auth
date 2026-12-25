@@ -103,7 +103,7 @@ columns a table of an earlier version lacks, so it is safe to run on every start
 | `auth_flows` | Sign-in flows with a provider that were started and not yet answered, for 10 minutes. |
 | `identities` | Which provider account is linked to which user. |
 | `passkeys` | The public keys of passkeys, with a counter and when each was last used. |
-| `api_keys` | [API keys](api-keys.md): the hash of the key, the user, a name, a hint, the app's `data`, and when it was last used and expires. |
+| `auth_api_keys` | [API keys](api-keys.md): the hash of the key, the user, a name, a hint, the app's `data`, and when it was last used and expires. |
 | `auth_limits` | The counts of [`databaseLimits`](security.md#what-is-limited), when you use it, and the lock that lets only one first account be made. |
 
 Tokens are stored only as hashes, so a copy of the database cannot be used to sign in. Times are ISO 8601 strings
@@ -157,6 +157,12 @@ default in the table is only a fallback, and the library never relies on it.
 `createTables` creates the tables that are missing and adds the columns that came with a later version. It never
 changes or removes a column that is there.
 
+**From 0.5 to 0.6** the table of [API keys](api-keys.md) is called `auth_api_keys`, not `api_keys`: an app with
+keys of its own is likely to have a table of that name, as brace-cms has, and the two cannot share it.
+`createTables` and `upgradeTables` rename a table `api_keys` that has the library's columns, with its keys, and
+leave any other table of that name alone. An app that makes the tables with Drizzle's migrations gets the new name
+from `authTables()`; drizzle-kit asks whether the table was renamed, and it was. Nothing else changes.
+
 **From 0.4 to 0.5** the library became asynchronous, which is the change to make in your code: every call that
 touches the database now returns a promise.
 
@@ -201,7 +207,7 @@ The rest of the upgrade:
   them keep them.
 
 **From 0.3 to 0.4**, `users` gets `banned_at` and `ban_reason`, `sessions` gets `id`, `created_at`, `last_used_at`,
-`user_agent`, `address` and `impersonated_by`, and the tables `api_keys` and `auth_limits` are new. Sessions that were
+`user_agent`, `address` and `impersonated_by`, and the tables `auth_api_keys` (called `api_keys` until 0.5.0) and `auth_limits` are new. Sessions that were
 open stay open, and get an id and a start.
 
 If your app makes these tables itself and does not call `createTables`, call `await upgradeTables(db)` before

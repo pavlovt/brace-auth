@@ -116,7 +116,7 @@ describe('tables of an earlier version', () => {
 		expect(row.id).toMatch(/^[0-9a-f]{32}$/);
 		expect(row.created_at).toBe('2099-01-01T00:00:00.000Z');
 		// the tables that came later are made too
-		expect(old.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('api_keys', 'auth_limits')").get()).toEqual({ n: 2 });
+		expect(old.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('auth_api_keys', 'auth_limits')").get()).toEqual({ n: 2 });
 		// the rest of the tables, which this database never had; nothing that is there changes
 		await createTables(old);
 		await createAuth(old, { issuer: 'x', me: () => ({}), newAccount: () => ({}) }).ready;
@@ -342,7 +342,7 @@ describe('the account page', () => {
 		expect((await call(app, 'POST', '/auth/account/delete', { password: ana.password }, token)).status).toBe(204);
 		expect(await auth.accountById(user.id)).toBeUndefined();
 		expect((await call(app, 'GET', '/auth/me', undefined, token)).status).toBe(401);
-		for (const table of ['sessions', 'api_keys', 'users']) expect((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(0);
+		for (const table of ['sessions', 'auth_api_keys', 'users']) expect((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(0);
 		expect(await auth.removeAccount(user.id)).toBe(false);
 	});
 });
@@ -498,7 +498,7 @@ describe('API keys', () => {
 		const body = (await made.json()) as { id: string; key: string; hint: string; expiresAt: string };
 		expect(body.key).toMatch(/^bk_[A-Za-z0-9_-]{43}$/);
 		expect(body.hint).toBe(body.key.slice(0, 7));
-		expect(JSON.stringify(db.prepare('SELECT * FROM api_keys').all())).not.toContain(body.key);
+		expect(JSON.stringify(db.prepare('SELECT * FROM auth_api_keys').all())).not.toContain(body.key);
 
 		const list = await json<any[]>(call(app, 'GET', '/auth/api-keys', undefined, token));
 		expect(list).toEqual([expect.objectContaining({ id: body.id, name: 'ci', hint: body.hint })]);
@@ -525,7 +525,7 @@ describe('API keys', () => {
 		expect(await auth.userForApiKey(key)).toBeUndefined();
 		await auth.unban(user.id);
 		expect(await auth.userForApiKey(key)).toBeDefined();
-		db.prepare('UPDATE api_keys SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), record.id);
+		db.prepare('UPDATE auth_api_keys SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), record.id);
 		expect(await auth.userForApiKey(key)).toBeUndefined();
 	});
 });

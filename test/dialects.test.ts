@@ -393,7 +393,7 @@ describe.each(backends)('$name', ({ open }) => {
 		await auth.apiKeys.issue(made.account.id, 'theirs');
 		expect(await auth.removeAccount(made.account.id)).toBe(true);
 		expect(await auth.removeAccount(made.account.id)).toBe(false);
-		expect(Number((await store.all('SELECT count(*) AS n FROM api_keys', []))[0].n)).toBe(0);
+		expect(Number((await store.all('SELECT count(*) AS n FROM auth_api_keys', []))[0].n)).toBe(0);
 	});
 
 	it('undoes a transaction that throws, and one inside another is part of it', async () => {

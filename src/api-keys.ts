@@ -37,13 +37,13 @@ const keyFormat = /^bk_[A-Za-z0-9_-]{43}$/;
  */
 export function createApiKeys(database: Database) {
 	const db = open(database);
-	const insert = db.prepare('INSERT INTO api_keys (id, user_id, key_hash, name, hint, data, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-	const byHash = db.prepare('SELECT * FROM api_keys WHERE key_hash = ?');
-	const ofUser = db.prepare('SELECT * FROM api_keys WHERE user_id = ? ORDER BY created_at');
-	const touch = db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?');
-	const remove = db.prepare('DELETE FROM api_keys WHERE id = ?');
-	const removeOf = db.prepare('DELETE FROM api_keys WHERE id = ? AND user_id = ?');
-	const removeAll = db.prepare('DELETE FROM api_keys WHERE user_id = ?');
+	const insert = db.prepare('INSERT INTO auth_api_keys (id, user_id, key_hash, name, hint, data, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+	const byHash = db.prepare('SELECT * FROM auth_api_keys WHERE key_hash = ?');
+	const ofUser = db.prepare('SELECT * FROM auth_api_keys WHERE user_id = ? ORDER BY created_at');
+	const touch = db.prepare('UPDATE auth_api_keys SET last_used_at = ? WHERE id = ?');
+	const remove = db.prepare('DELETE FROM auth_api_keys WHERE id = ?');
+	const removeOf = db.prepare('DELETE FROM auth_api_keys WHERE id = ? AND user_id = ?');
+	const removeAll = db.prepare('DELETE FROM auth_api_keys WHERE user_id = ?');
 
 	return {
 		/** A new key for the user. `key` is returned this once. Without `days` it does not expire. */

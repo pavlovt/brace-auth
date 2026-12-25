@@ -1,6 +1,6 @@
 {
   "name": "brace-auth",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Sign-in for Hono apps on SQLite, Postgres or MySQL: passwords, sign-up, two-factor, invites, magic links, passkeys, providers and API keys.",
   "license": "MIT",
   "repository": {

@@ -101,7 +101,7 @@ export function authTables<T extends Record<string, ColumnBuilderBase> = {}>(use
 		(t) => [index('passkeys_user').on(t.userId)],
 	);
 	const apiKeys = sqliteTable(
-		'api_keys',
+		'auth_api_keys',
 		{
 			id: text('id').primaryKey(),
 			userId: userId(),
@@ -113,7 +113,7 @@ export function authTables<T extends Record<string, ColumnBuilderBase> = {}>(use
 			lastUsedAt: text('last_used_at'),
 			expiresAt: text('expires_at'),
 		},
-		(t) => [index('api_keys_user').on(t.userId)],
+		(t) => [index('auth_api_keys_user').on(t.userId)],
 	);
 	const authTickets = sqliteTable(
 		'auth_tickets',
