@@ -124,7 +124,9 @@ Off unless you turn it on with `changeEmail: true`. It needs `links`, because th
 your `links.url` has to know the kind `'email'`.
 
 1. `POST /auth/email` with `{ "email": "<the new one>", "password": "…" }` and a session answers `202 { "ok": true }`
-   and sends a link to the new address. Your `links.url` is asked for the kind `'email'`.
+   and sends a link to the new address. Your `links.url` is asked for the kind `'email'`. An account without a
+   password leaves it out and needs a session under 10 minutes old, as when
+   [changing the password](#changing-the-password).
 2. `POST /auth/email/confirm` with `{ "token": "…" }` changes the address and answers `{ ok, user }`. It needs no
    session, so the link can be opened in another browser.
 
@@ -140,11 +142,13 @@ Off unless you say who may. `mayDeleteAccount` is asked for the user and answers
 ```ts
 createAuth(db, {
   // …
-  mayDeleteAccount: (user) => user.role !== 'admin' || countAdmins() > 1,
+  mayDeleteAccount: async (user) => user.role !== 'admin' || (await countAdmins()) > 1,
 });
 ```
 
 `POST /auth/account/delete` with `{ "password": "…" }` and a session then answers `204`, or `403 refused` when your
-hook says no. The account goes with its sessions, passkeys, linked providers, API keys and pending links. Rows of
-your own that point at the user are yours to remove: do it in [`onEvent`](hooks.md#oneventc-event) on `user.delete`,
-or with `ON DELETE CASCADE`.
+hook says no. An account without a password leaves it out and needs a session under 10 minutes old. The account
+goes with its sessions, passkeys, linked providers, API keys and pending links. Rows of your own that point at the
+user are yours to remove, best with `ON DELETE CASCADE`: a foreign key without it refuses the delete.
+[`onEvent`](hooks.md#oneventc-event) is told `user.delete` after the account is gone, which suits what is kept
+outside the database. `auth.removeAccount`, called by your own code, writes no event.

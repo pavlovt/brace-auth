@@ -1,5 +1,5 @@
 title: brace-auth
-description: Sign-in for Hono apps on SQLite
+description: Sign-in for Hono apps on SQLite, Postgres or MySQL
 baseurl: /brace-auth
 markdown: kramdown
 permalink: pretty

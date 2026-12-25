@@ -39,15 +39,16 @@ createAuth(db, { /* … */ apiKeys: true });
 | Route | Needs | Answers |
 | --- | --- | --- |
 | `GET /auth/api-keys` | session | The user's keys: `id`, `name`, `hint`, `data`, `createdAt`, `lastUsedAt`, `expiresAt` |
-| `POST /auth/api-keys` | session, password | `201` with the same and `key`, the key itself |
+| `POST /auth/api-keys` | session, password (an account without one: a session under 10 minutes old, else `403 sign_in_again`) | `201` with the same and `key`, the key itself |
 | `DELETE /auth/api-keys/:id` | session | `204`, or `404 not_found` |
 
-`POST` takes `{ "name": "ci", "password": "…", "days": 90 }`. `days` is optional; without it the key does not
-expire. `hint` is the first characters of the key, such as `bk_3fQx`, so someone can tell their keys apart.
+`POST` takes `{ "name": "ci", "password": "…", "days": 90 }`. `name` is 1 to 60 characters. `days` is optional, a
+whole number from 1 to 3650; without it the key does not expire. `hint` is the first characters of the key, such as `bk_3fQx`, so someone can tell their keys apart.
 
 ## Making them yourself
 
-`auth.apiKeys` is the store, for keys your own code makes, such as ones with a scope:
+`auth.apiKeys` is the store, for keys your own code makes, such as ones with a scope. Each of its members returns a
+promise:
 
 ```ts
 const { key, record } = await auth.apiKeys.issue(user.id, 'reports', { days: 30, data: { scopes: ['read'] } });
@@ -62,6 +63,6 @@ const { key, record } = await auth.apiKeys.issue(user.id, 'reports', { days: 30,
 | `revokeAll(userId)` | Takes back every key of a user |
 
 `data` is opaque to the library, like the `data` of an invite. What a key may do is your app's to decide: read
-`found.key.data` where you check the key. Keys made through the route have no `data`.
+`found.key.data` where you check the key. Keys made through the route have an empty `data`, `{}`.
 
 `createApiKeys(db)` from `brace-auth` is the same store without `createAuth`.

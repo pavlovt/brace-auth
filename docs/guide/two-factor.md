@@ -41,18 +41,19 @@ and each step works once.
 A backup code is ten digits, shown as `12345-67890`. Either form works in the `code` field. Each works once, and only
 their hashes are stored.
 
-With a code from the app, a user can make new ones: `POST /auth/two-factor/backup-codes` with `{ "code": "…" }`. The old
+With a code from the app, or one of the backup codes, a user can make new ones: `POST /auth/two-factor/backup-codes` with `{ "code": "…" }`. The old
 ones stop working.
 
 ## Turning it off
 
-`POST /auth/two-factor/disable` with a current code and the password (or a session under 10 minutes old for accounts without a password) ends it, forgets the secret and the backup codes, and revokes the account's other sessions and pending login tickets. It answers
+`POST /auth/two-factor/disable` with a current code or a backup code, and the password (or a session under 10 minutes old for accounts without a password) ends it, forgets the secret and the backup codes, and revokes the account's other sessions and pending login tickets. It answers
 `204`. An admin who has to reset someone who lost both the app and the codes can do it directly:
 
 ```ts
-db.prepare(
-  'UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, totp_step = NULL, backup_codes = NULL WHERE email = ?',
-).run(email);
+import { createTwoFactor, userRealm } from 'brace-auth';
+
+await createTwoFactor(db, userRealm).reset(user.id);
+await auth.revokeOtherSessions(user.id);   // if the sessions that are open should end too
 ```
 
 ## Requiring it
@@ -61,12 +62,13 @@ Pass `twoFactorRequired: () => boolean`. It is called when the user is asked abo
 answer is shown as `required` in `GET /auth/me` and `GET /auth/two-factor`. Where it comes from is up to you, such as
 a setting your admin can change.
 
-Requiring it does not lock anyone out by itself. Use `auth.mustSetUpTwoFactor(userId)` in your own routes to send a
-user who has not set it up to do so first.
+Requiring it does not lock anyone out by itself. Use `await auth.mustSetUpTwoFactor(userId)` in your own routes to
+send a user who has not set it up to do so first. It returns a promise, so without `await` it always looks true.
 
 ## Limits
 
-The code step shares the login's lock: five failures for an email lock it for 15 minutes, and the answer is
+The code step shares the login's lock: five failures for an email lock it until 15 minutes after the first of
+them, and the answer is
 `429 too_many_attempts` with a `Retry-After` header. A correct password does not clear the failures before the code
 is given, so knowing the password does not buy more guesses at the code. The routes that change two-factor, which
 take a code, count under the same lock.

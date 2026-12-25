@@ -15,19 +15,26 @@ What the library stores, what it limits, and what it leaves to you. If you find 
 | API keys | the SHA-256 hash only, and the first characters as a hint |
 | Passkeys | the public key and a counter |
 
-A copy of the database therefore cannot be used to sign in as anyone: not as a session, not as a link, and not by
-reading passwords. The authenticator secret is the exception. It has to be read back to check a code, so it cannot be
-hashed. Give `createAuth` an `encryptionKey` and it is stored encrypted:
+A copy of the database therefore holds no password, session token, link or API key that can be used as it is. Two
+things in it are weaker.
+
+The short codes: a sign-in code by email is six digits and a backup code is ten, and the hash of so few digits can
+be found by trying them all. Someone with a copy could work out a sign-in code within the 15 minutes it lasts, and a
+backup code, which is of use only together with the password.
+
+The authenticator secret: it has to be read back to check a code, so it cannot be hashed. Give `createAuth` an
+`encryptionKey` and it is stored encrypted:
 
 ```ts
 createAuth(db, { /* … */ encryptionKey: process.env.AUTH_KEY });
 ```
 
 The key is a secret of your app, 32 characters or more, kept outside the database. With it, a copy of the database
-alone cannot make codes. Secrets that were stored before are encrypted when `createAuth` runs. Keep the key: once
-secrets are encrypted, an app that is given another key or none does not work, because every code would be refused:
-`auth.ready` is refused with the reason, and so is every request. `await auth.ready` at the start stops the app
-there.
+alone cannot make the codes of an authenticator app. Secrets that were stored before are encrypted when `createAuth`
+runs. Keep the key: once secrets are encrypted, an app that is given another key or none does not work, because
+every code would be refused: `auth.ready` is refused with the reason, and so is every request to `auth.routes`. The
+functions of `auth` and the routers of passkeys and providers do not check it, so `await auth.ready` at the start,
+which stops the app there.
 
 Without a key, someone with the database can make codes for the accounts that have two-factor on. They would still
 need the password.
@@ -36,10 +43,10 @@ need the password.
 
 | What | Limit |
 | --- | --- |
-| Wrong password or code for one email | 5, then locked for 15 minutes (`429`) |
-| Wrong password or code from one address | 30, then locked for 15 minutes (`429`) |
-| Asking for a reset or magic link | 5 per email and 20 per address per hour |
-| Passkey sign-in | 30 tries per address per 10 minutes |
+| Wrong password or code for one email | 5, then locked until 15 minutes after the first of them (`429`) |
+| Wrong password or code from one address | 30, then locked until 15 minutes after the first of them (`429`) |
+| Asking for a reset link, a magic link or a sign-in code | 5 per email and 20 per address per hour, for each kind |
+| Passkey sign-in and a passkey as the second step | 30 requests per address per 10 minutes, counted together; one sign-in is two requests |
 | A code-step ticket | 5 minutes, once |
 | A provider flow | 10 minutes, once, tied to one browser |
 | A passkey challenge | 5 minutes, once |
@@ -78,7 +85,7 @@ so the two steps of such a login may reach different processes.
 - Asking for a reset or a magic link answers `202` whether or not the email has an account, and under the same limits.
 - Signing in with a passkey asks for no email, so the options do not say who has one.
 
-Creating accounts is not open: only [`newAccount`](hooks.md#newaccounthow) makes one, and your hook says no to what you do not want. Accepting an invite for an email that already has an account does answer `409 email_taken`, but invites are made by your own admins, who can know that anyway.
+Creating accounts is not open unless you turn on [`signUp`](accounts.md#signing-up), and every account is made through [`newAccount`](hooks.md#newaccounthow), where your hook says no to what you do not want. A sign-up with verification answers the same whether or not the email has an account; without verification it answers `409 email_taken`, which tells anyone who asks. Accepting an invite for an email that already has an account answers `409 email_taken` too, but invites are made by your own admins, who can know that anyway.
 
 ## How the second step holds
 
@@ -88,7 +95,8 @@ Creating accounts is not open: only [`newAccount`](hooks.md#newaccounthow) makes
   no use.
 - A magic link, a provider and an invite that resets a password stand in for the password only: the code is still
   asked, unless a passkey that checked the person was used.
-- A reset ends all the user's sessions and removes their passkeys and API keys.
+- A reset by an emailed link ends all the user's sessions and removes their passkeys and API keys. A reset through
+  an [invite](invites-and-links.md#invites-that-reset-a-password) ends the sessions and keeps the rest.
 - Enabling or disabling two-factor, removing a passkey or unlinking a provider asks for the password (or a session under 10 minutes old for accounts without one) and ends the account's other sessions and pending login tickets.
 
 ## Providers

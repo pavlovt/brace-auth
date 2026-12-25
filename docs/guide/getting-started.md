@@ -4,7 +4,7 @@ This page installs brace-auth, mounts it in a Hono app, and signs in for the fir
 
 ## Requirements
 
-- A database: SQLite, Postgres or MySQL. For SQLite, Node 22 or later with `node:sqlite`, or Node 20 or later with
+- A database: SQLite, Postgres or MySQL. For SQLite, Node 22.13 or later with `node:sqlite`, or Node 20 or later with
   better-sqlite3; brace-auth itself never imports either, so it runs where your connection does. Postgres and
   MySQL go through [Drizzle](database.md#the-connection). This page uses SQLite.
 - An ES module project (`"type": "module"`).
@@ -21,8 +21,10 @@ Three packages are optional, and are loaded only when you use the feature:
 ```sh
 npm install @simplewebauthn/server   # passkeys
 npm install oauth4webapi             # sign-in with providers
-npm install drizzle-orm              # Postgres, MySQL, or a Drizzle schema of the tables
+npm install drizzle-orm@rc           # Postgres, MySQL, or a Drizzle schema of the tables
 ```
+
+Drizzle has to be 1.0, from rc.6. Until 1.0 is out, npm's `latest` is an earlier version, so ask for the tag `rc`.
 
 ## A first server
 

@@ -12,7 +12,8 @@ app.post('/admin/users/:id/ban', async (c) => {
 });
 ```
 
-None of them writes to [`onEvent`](hooks.md#oneventc-event) except `impersonate`; log the rest where you call them.
+Every one of them returns a promise. None of them writes to [`onEvent`](hooks.md#oneventc-event) except
+`impersonate`; log the rest where you call them.
 
 ## Banning
 
@@ -32,11 +33,11 @@ The ban is in the columns `banned_at` and `ban_reason` of `users`.
 
 | Member | Does |
 | --- | --- |
-| `sessions(userId)` | The open sessions, newest first, as in [`GET /sessions`](sessions.md#the-sessions-of-an-account) |
+| `sessions(userId)` | The open sessions, newest first, as in [`GET /sessions`](sessions.md#the-sessions-of-an-account), with `userId` and without `current` |
 | `revokeSession(id, userId?)` | Ends one, by its id |
 | `revokeOtherSessions(userId)` | Ends all of them, and any login that was waiting for its code |
 
-Do the last when you change what an account may do, such as its role.
+A changed role needs none of them: the account is read on every request. To shut someone out, ban the account.
 
 ## Signing in as a user
 
@@ -60,9 +61,11 @@ Such a session is marked:
 - `GET /auth/me` has `impersonatedBy`, the admin's id, so the page can show a banner.
 - `auth.sessionOf(c).impersonatedBy` says the same to your own routes.
 - It cannot be renewed, so it ends when it was set to.
-- It cannot change how the account is signed in to, or what it has. Changing the password or the email, two-factor,
-  passkeys, linking or unlinking a provider, making or removing API keys, ending the user's other sessions and
-  deleting the account all answer `403 impersonating`, even with the right password. It can end itself.
+- It cannot change how the account is signed in to, or what it has. Changing the password or the email, setting up,
+  enabling or disabling two-factor, passkeys, linking or unlinking a provider, making or removing API keys, ending
+  the user's other sessions and deleting the account all answer `403 impersonating`, even with the right password.
+  It can end itself. Making new backup codes is not refused this way; it asks for a code of the user's two-factor,
+  which the admin does not have.
 - The event `auth.impersonate` is written, with the admin as the actor and the user as the subject.
 
 The user sees it in their [list of sessions](sessions.md#the-sessions-of-an-account), with `impersonatedBy` set.

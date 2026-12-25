@@ -59,7 +59,8 @@ addressOf: (c) => c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? null
 ```
 
 Only trust a header that your own proxy sets. One that a client can send lets them pick their own address and so skip
-the limit. Without this hook, per-address limits on login and emailed links are skipped (passkey sign-in limits still share one bucket).
+the limit. Without this hook, the limits per address on login, emailed links and sign-up are skipped, and only the
+limits per email apply (passkey sign-in limits still share one bucket).
 
 ## `onEvent(c, event)`
 
@@ -76,16 +77,16 @@ type AuthEvent = {
 };
 ```
 
-`always` is set on what a log of logins is for: a failed login, a failed code, a requested link. Your hook decides what
-that does, so a request that is not normally logged can still be.
+`always` is set on what a log of logins is for: a try at a login, a failed code, a requested link, a sign-up that
+was asked for or refused. Your hook decides what that does, so a request that is not normally logged can still be.
 
 The actions:
 
 | `action` | When |
 | --- | --- |
 | `auth.setup` | The first account was made |
-| `auth.login_failed` | A wrong password or code, a locked email, an unknown passkey or a refused provider |
-| `auth.login_password` | The password was right and the code is still to come |
+| `auth.login_failed` | Every try at a password, and at a code of the second step, told before it is checked: a right one is followed by `auth.login` or `auth.login_password`, so a try that failed is one with nothing after it. Also a wrong emailed code, an unknown passkey and a refused provider. |
+| `auth.login_password` | The password was right, or a magic link, a sign-in code or a provider stood in for it, and the code is still to come |
 | `auth.login` | A session was started |
 | `auth.logout` | A session was ended |
 | `user.join` | An account was made by an invite or a provider |
@@ -168,7 +169,8 @@ first. It answers:
 ## `passwordLogin`
 
 On by default. With `false`, `POST /auth/setup`, `/login`, `/login/code` and `/invite/<token>` answer
-`404 password_login_off`, and links are not offered. Use it with `external` or only providers.
+`404 password_login_off`. Reset links, magic links, sign-in codes, sign-up and `POST /auth/password` are not there at
+all, so they answer a plain `404`. Changing the email still works. Use it with `external` or only providers.
 
 ## `status`
 

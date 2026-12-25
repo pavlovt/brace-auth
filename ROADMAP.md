@@ -1,11 +1,12 @@
 # Roadmap
 
-0.1.0 is brace-cms's admin sign-in as a library. What a second user, kvesto, needs comes next; each item is
+0.6.0 is brace-cms's admin sign-in as a library, with what a public app needs beside it: sign-up, the account
+page, API keys, a client, and Postgres and MySQL. What a second user, kvesto, needs comes next; each item is
 additive.
 
-- **Kvesto adopts it.** The next step after 0.1.0, and what the items below are for. kvesto has its own `users`,
+- **Kvesto adopts it.** The next step, and what the first items below are for. kvesto has its own `users`,
   OpenID Connect login with session cookies, and workspaces with invitations (`packages/server`). The move, in order:
-  1. The three items it needs first: **table names** and **`onAccountCreated`** (cookie sessions with a cross-site check came in 0.3.0).
+  1. The two items it needs first: **table names** and **`onAccountCreated`** (cookie sessions with a cross-site check came in 0.3.0).
   2. In kvesto, mount `createAuth` and `createOAuth` beside its own `authorize`, keeping its existing users through a
      migration instead of a reset.
   3. Its workspace invitations on `createInvites`, with the workspace and role in the invite's JSON `data`.

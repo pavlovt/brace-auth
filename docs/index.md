@@ -47,6 +47,7 @@ hook for each: [`newAccount`, `onEvent`, `links.send`](guide/hooks.md).
 13. [Recipes](guide/recipes.md): roles, email, auditing, better-sqlite3 and more.
 14. [API](guide/api.md): every export and every route.
 15. [Security](guide/security.md): what is stored, what is limited, and what to do on the client.
+16. [brace-auth and better-auth](guide/comparison.md): where the two differ, and which fits which project.
 
 ## More
 

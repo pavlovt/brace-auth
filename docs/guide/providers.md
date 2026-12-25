@@ -39,8 +39,10 @@ const oauth = createOAuth(db, {
 app.route('/auth', oauth.routes);
 ```
 
-`oauth.list()` gives `[{ name, label }]` for the login page, which you can pass to `createAuth` as `providers`, so
-`GET /auth/status` lists them.
+`providers` of `createAuth` is what `GET /auth/status` lists for the login page. `createAuth` comes first, so
+write the list out as above, or make it from the same object with `labelOf` of `brace-auth`:
+`Object.entries(providers).map(([name, provider]) => ({ name, label: labelOf(name, provider) }))`. `oauth.list()`
+gives the same list afterwards.
 
 The key of a provider is its name in URLs. The types:
 
@@ -52,7 +54,8 @@ The key of a provider is its name in URLs. The types:
 | `oidc` | `issuer`, `clientId`, `clientSecret`, and an optional `label` |
 
 Register the redirect address with the provider: `urls.page(name)`, which is the page of your app that finishes the
-sign-in, or for Apple `urls.api(name)`, which Apple posts to. Without `urls`, every route here answers `404`.
+sign-in, or for Apple `urls.api(name)`, which Apple posts to. Without `urls`, `start`, `callback` and `finish` answer
+`404`.
 
 ## The flow
 
@@ -64,7 +67,9 @@ sign-in, or for Apple `urls.api(name)`, which Apple posts to. Without `urls`, ev
    The answer is `{ token, user }`, or the code step if the user has [two-factor](two-factor.md) on.
 
 The flow is kept for 10 minutes and used once. It is tied to the browser that began it by the `binding`, so a link that
-someone else started cannot sign you in as them. A flow that fails for any reason answers `400 oauth_failed`.
+someone else started cannot sign you in as them. A flow that fails at `finish` answers `400 oauth_failed`, or
+`400 invalid` when `callbackUrl` is not an address. A `start` that cannot reach the provider answers
+`502 oauth_unavailable`.
 
 ## Matching and making accounts
 
@@ -80,7 +85,8 @@ so it counts only for a `microsoft` provider with `trustEmail: true`, which is f
 matching an account by an unverified email lets anyone who can register that email at a provider take over the
 account.
 
-An account made this way has no password. It can add one later through a reset.
+An account made this way has no password. It can add one later through a reset, or with
+[`POST /auth/password`](accounts.md#changing-the-password) from a session under 10 minutes old.
 
 ## Linking and unlinking
 

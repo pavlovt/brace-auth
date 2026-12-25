@@ -42,7 +42,7 @@ const auth = createAuth(db, { /* … */ });
 | Postgres | `fromDrizzle` | Drizzle on node-postgres (Postgres 17) and on PGlite |
 | MySQL | `fromDrizzle` | Drizzle on mysql2 (MySQL 8.4) |
 
-Drizzle is the way to Postgres and MySQL, and one way to SQLite. It is an optional peer dependency (1.0 or later):
+Drizzle is the way to Postgres and MySQL, and one way to SQLite. It is an optional peer dependency (1.0, from rc.6: `npm install drizzle-orm@rc` until 1.0 is npm's `latest`):
 an app on a plain SQLite connection never loads it. The library does not use Drizzle's query builder. Its statements
 are plain SQL, written once in what the three dialects share, and run through the connection or the pool your Drizzle
 database already has. The same Drizzle database always gives the same `Db`.
@@ -71,21 +71,24 @@ before the first request does, and a request made before it is settled waits for
 
 ### SQLite
 
-Turn on foreign keys on your connection (`PRAGMA foreign_keys = ON`). Sessions, passkeys and invites for a password
-reset point at the account and are deleted with it only when it is on.
+Turn on foreign keys on your connection (`PRAGMA foreign_keys = ON`). Sessions, passkeys, API keys and invites for
+a password reset point at the account. When you delete a row of `users` yourself, they go with it only when it is
+on; `auth.removeAccount` removes them either way.
 
 While a transaction of the library runs on a SQLite connection, every other statement made through the library waits
 for it to end. Your own statements on the same connection do not go through the library, so do not start a
 transaction of your own in the middle of a request and then await a call to the library inside it, unless you mean
 the library's writes to be part of it: `auth.removeAccount`, for one, joins a transaction you began on the connection.
+That is so for `node:sqlite` and better-sqlite3. libSQL through Drizzle is like Postgres below.
 
 ### Postgres and MySQL
 
 The library's transactions are its own: a statement of yours in a Drizzle transaction is not part of them, and a call
 to the library inside your transaction runs outside it, on another connection of the pool.
 
-On MySQL, every text column is compared byte for byte (`utf8mb4_bin`, and `ascii_bin` for ids and hashes), as SQLite
-and Postgres compare. MySQL's usual collations do not: to them an email with an accent is the same as one without.
+On MySQL, every short text column (ids, hashes, emails, names) is compared byte for byte (`utf8mb4_bin`, and
+`ascii_bin` for ids and hashes), as SQLite and Postgres compare. The long ones, such as `password_hash` and `data`,
+are never compared and have the database's default. MySQL's usual collations do not: to them an email with an accent is the same as one without.
 Keep that if you write the tables yourself.
 
 ## The tables
@@ -104,10 +107,11 @@ columns a table of an earlier version lacks, so it is safe to run on every start
 | `identities` | Which provider account is linked to which user. |
 | `passkeys` | The public keys of passkeys, with a counter and when each was last used. |
 | `auth_api_keys` | [API keys](api-keys.md): the hash of the key, the user, a name, a hint, the app's `data`, and when it was last used and expires. |
-| `auth_limits` | The counts of [`databaseLimits`](security.md#what-is-limited), when you use it, and the lock that lets only one first account be made. |
+| `auth_limits` | The counts of [`databaseLimits`](security.md#what-is-limited), when you use it, and the locks that let only one first account be made and keep an account from unlinking its last provider twice at once. |
 
-Tokens are stored only as hashes, so a copy of the database cannot be used to sign in. Times are ISO 8601 strings
-in every dialect, and JSON is text, so a row reads the same wherever it lives.
+Tokens are stored only as hashes; see [Security](security.md#what-is-stored) for what a copy of the database is
+worth. Times are ISO 8601 strings in every dialect (but `auth_limits.reset_at`, a number of milliseconds), and JSON
+is text, so a row reads the same wherever it lives.
 
 `tableStatements(dialect)` gives the `CREATE` statements as text, for a migration you write yourself, and `tables`
 is what they are made from: every table, column and index, once for the three dialects.
@@ -155,7 +159,8 @@ default in the table is only a fallback, and the library never relies on it.
 ## Migrations
 
 `createTables` creates the tables that are missing and adds the columns that came with a later version. It never
-changes or removes a column that is there.
+changes or removes a column that is there, apart from the two changes below: the table of API keys is renamed, and
+the `auth_limits` of 0.4 is made anew.
 
 **From 0.5 to 0.6** the table of [API keys](api-keys.md) is called `auth_api_keys`, not `api_keys`: an app with
 keys of its own is likely to have a table of that name, as brace-cms has, and the two cannot share it.
@@ -211,7 +216,7 @@ The rest of the upgrade:
 open stay open, and get an id and a start.
 
 If your app makes these tables itself and does not call `createTables`, call `await upgradeTables(db)` before
-`createAuth`: it adds the missing columns and tables, and touches nothing else. `await missingColumns(db)` gives
+`createAuth`: it adds the missing columns and tables, and makes the two changes named above. `await missingColumns(db)` gives
 the list of what is missing, as `table.column`.
 
 ## Realms

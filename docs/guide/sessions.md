@@ -6,7 +6,8 @@ it.
 ## The token
 
 `POST /auth/login`, `POST /auth/setup`, an accepted invite, a magic link and a provider sign-in all end the same way:
-`{ "token": "…", "user": { … } }`. The token is 43 random characters. Only its SHA-256 hash is stored in `sessions`, so
+`{ "token": "…", "user": { … } }`, after the [code step](two-factor.md#logging-in) when the user has two-factor on.
+The token is 43 random characters. Only its SHA-256 hash is stored in `sessions`, so
 the database does not hold anything that can be sent as a token.
 
 The client sends it with every request:
@@ -15,7 +16,7 @@ The client sends it with every request:
 Authorization: Bearer <token>
 ```
 
-A session lasts 30 days. Expired rows are removed whenever a new session starts.
+A session lasts 30 days unless you set another time, below. Expired rows are removed whenever a new session starts.
 
 ## How long a session lasts
 
@@ -102,8 +103,9 @@ Every way of signing in then answers `{ user: { … } }` without a token, and se
 ### Requests that another site started
 
 A browser sends a cookie with requests that other sites start, so with cookies every request that changes something
-is checked: `POST`, `PUT`, `PATCH` and `DELETE` are answered `403 { error: cross_site }` unless they come from
-the app's own pages. The library's routers do this themselves. **Your own routes must ask too**, before they act:
+is checked: every method but `GET`, `HEAD` and `OPTIONS` is answered `403 { error: cross_site }` unless the request
+comes from the app's own pages. The library's routers do this themselves; only the address Apple posts its answer
+to is left out. **Your own routes must ask too**, before they act:
 
 ```ts
 app.use('/api/*', async (c, next) => {
@@ -119,7 +121,7 @@ app.use('/api/*', async (c, next) => {
 
 How a request is judged:
 
-- `GET` and `HEAD` are never refused, so they must not change anything.
+- `GET`, `HEAD` and `OPTIONS` are never refused, so they must not change anything.
 - A request with a bearer token is not refused: a browser adds no such header by itself, and with it the cookie is
   not read.
 - An `Origin` you listed in `origins` passes.
@@ -139,6 +141,6 @@ the type is `SessionTransport`. `bearerSession` is the default. Give the same on
 
 ## Requiring two-factor setup
 
-When you [require two-factor login](two-factor.md#requiring-it), `auth.mustSetUpTwoFactor(userId)` says whether a
-user still has to set it up. The library does not block anything itself: your own routes decide what such a user may
+When you [require two-factor login](two-factor.md#requiring-it), `await auth.mustSetUpTwoFactor(userId)` says whether
+a user still has to set it up. The library does not block anything itself: your own routes decide what such a user may
 reach, and should leave the `/auth/two-factor` routes open to them.

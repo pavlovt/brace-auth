@@ -5,8 +5,8 @@ for your API document.
 
 ## The client
 
-`brace-auth/client` has typed calls for every route. It imports nothing and uses `fetch`, so it runs in a browser and
-on a server.
+`brace-auth/client` has typed calls for every route your pages call. It imports nothing and uses `fetch`, so it runs
+in a browser and on a server.
 
 ```ts
 import { createClient, needsCode, AuthError } from 'brace-auth/client';
@@ -56,7 +56,7 @@ A route that answers with a failure throws an `AuthError`:
 | Member | |
 | --- | --- |
 | `status` | The HTTP status |
-| `code` | The `error` of the answer, such as `invalid_credentials`; see [Errors](api.md#errors) |
+| `code` | The `error` of the answer, such as `invalid_credentials`; see [Errors](api.md#errors). An answer without one gives `http_` and the status, such as `http_404` for a route that is not turned on |
 | `issues` | What is wrong with each field, when `code` is `invalid` |
 | `retryAfter` | Seconds to wait, when `code` is `too_many_attempts` |
 | `body` | The whole answer |
@@ -79,7 +79,9 @@ A route that answers with a failure throws an `AuthError`:
 | `passkeys.registrationOptions()`, `.register(response, { name, password })`, `.list()`, `.remove(id, password?)`, `.loginOptions()`, `.login(response)`, `.secondOptions(ticket)`, `.second(ticket, response)` | The routes of `createPasskeys` |
 | `providers.start(name, { link })`, `.finish(name, callbackUrl, binding)`, `.identities()`, `.unlink(name, password?)` | The routes of `createOAuth` |
 
-A sign-in gives `{ user, token? }` or `{ twoFactor: true, ticket }`; `needsCode(result)` tells them apart.
+A sign-in gives `{ user, token? }` or `{ twoFactor: true, ticket }`; `needsCode(result)` tells them apart. Two calls
+can answer something else, which is not a sign-in: `providers.finish` gives `{ linked: true }` when it linked a
+provider, and `signUp.request` gives `{ ok: true }` when the sign-up is verified by email.
 
 ## OpenAPI
 

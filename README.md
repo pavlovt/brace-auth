@@ -24,10 +24,11 @@ Extracted from [brace-cms](https://github.com/pavlovt/brace-cms), whose admin si
 ```sh
 npm install brace-auth hono
 # only for what you use
-npm install @simplewebauthn/server oauth4webapi drizzle-orm
+npm install @simplewebauthn/server oauth4webapi drizzle-orm@rc
 ```
 
-Node 22 or later with `node:sqlite`, or any Node 20+ with better-sqlite3 or a Drizzle database. ESM only.
+Node 22.13 or later with `node:sqlite`, or any Node 20+ with better-sqlite3 or a Drizzle database. Drizzle is 1.0,
+from rc.6, which npm has under the tag `rc`. ESM only.
 
 ## A few lines of Hono
 
@@ -66,19 +67,22 @@ Everything that touches the database returns a promise, whichever database it is
 
 | Option | Purpose |
 | --- | --- |
-| `newAccount(how)` | The columns of a new account, or `null` to refuse it. `how` is `{ via: 'setup' }`, `{ via: 'invite', data }` or `{ via: 'provider', provider }`. It runs when the row is made, so a column default can't slip in. This is where roles come from. |
+| `issuer` | The name an authenticator app shows. Required, as `me` and `newAccount` are. |
+| `newAccount(how)` | The columns of a new account, or `null` to refuse it. `how` is `{ via: 'setup' }`, `{ via: 'invite', data }`, `{ via: 'provider', provider }` or `{ via: 'signup' }`. It runs when the row is made, so a column default can't slip in. This is where roles come from. |
 | `columns` | Columns of `users` that are the app's own, such as `['role']`, read into every user. |
 | `me(user)` | What to add to `GET /me`. |
-| `links` | Emailed reset and magic links: `{ tokens, magic, url(kind, token), send(to, subject, text) }`, and `compose(mail)` for your own wording. Without it there are none. |
-| `onEvent(c, event)` | Every sign-in, failure and change, for the app's audit log. |
+| `links` | Emailed links: password reset, magic links, sign-in codes, and the links that verify a sign-up or a new email address. `{ tokens, magic, codes, url(kind, token), send(to, subject, text), compose(mail), onError }`. Without it there are none. |
+| `addressOf(c)` | The client's address, for the limits per address. Without it only the limits per email apply. |
+| `onEvent(c, event)` | Every try at a sign-in, every sign-in and every change, for the app's audit log. |
 | `external(request)` | Who a request is from when something else knows, such as a login proxy. |
-| `session` | How the token travels: a bearer token, or `cookieSession()` for an `HttpOnly` cookie with a cross-site check. |
+| `session` | How the token travels: a bearer token, or `cookieSession()` of `brace-auth/hono` for an `HttpOnly` cookie with a cross-site check. |
 | `sessions` | How long a session lasts, and whether using it renews it. |
 | `signUp`, `changeEmail`, `mayDeleteAccount(user)`, `apiKeys` | Sign-up, changing the email, deleting one's own account and the routes for API keys; each is off without it. |
 | `checkPassword(password)` | What is wrong with a new password; `breachedPassword()` asks Have I Been Pwned. |
 | `limits` | Where the limits are kept: memory, or `databaseLimits(db)` to share them. |
 | `encryptionKey` | Stores the authenticator secrets encrypted. |
 | `twoFactorRequired()` | Whether every user has to turn on two-factor login. |
+| `passwordLogin` | `false` turns signing in with a password off, for an app with only providers or `external`. |
 | `providers`, `passkeys`, `status` | What the login page offers, from `GET /status`. |
 
 Roles, permissions, workspaces, the audit log's storage and the mail transport stay in the app. An invite carries
@@ -87,12 +91,14 @@ opaque JSON `data` (brace-cms stores `{ role }`); `newAccount` gets it back when
 ## Entry points
 
 **`brace-auth`**: `hashPassword`, `verifyPassword`, `hashToken`, `totp`, `base32`, `bearer`, `emailSchema`,
-`passwordSchema`, `breachedPassword`, `createLimiter`, `databaseLimits`, `qrSvg`, `createTables`, `upgradeTables`,
-`tableStatements`, `sqlite`, `createTokens`, `createInvites`, `createTickets`, `createTwoFactor`, `createApiKeys`, `openApi`, the
-provider client (`libraryClient`, `appleClientSecret`) and the WebAuthn client (`libraryWebAuthn`), and the types
-`Database`, `Db`, `SqlValue`, `Realm` and `userRealm`.
+`passwordSchema`, `breachedPassword`, `secretBox`, `createLimiter`, `memoryLimits`, `databaseLimits`, `qrSvg`,
+`createTables`, `upgradeTables`, `missingColumns`, `tables`, `tableStatements`, `sqlite`, `createTokens`,
+`createInvites`, `createTickets`, `createTwoFactor`, `createApiKeys`, `openApi`, `userRealm`, the provider client
+(`libraryClient`, `appleClientSecret`) and the WebAuthn client (`libraryWebAuthn`), and the types `Database`, `Db`,
+`SqlValue` and `Realm`. [API](docs/guide/api.md) has them all.
 
-**`brace-auth/hono`**: `createAuth`, `createPasskeys` and `createOAuth`, each returning Hono `routes`.
+**`brace-auth/hono`**: `createAuth`, `createPasskeys` and `createOAuth`, each returning Hono `routes`, and
+`cookieSession`, `bearerSession` and `defaultMail`.
 
 **`brace-auth/client`**: `createClient`, typed calls to the routes for a browser app or another server.
 
@@ -127,6 +133,9 @@ tables of an earlier version lack. An app that keeps its schema with Drizzle tak
 ## Documentation
 
 Guides, recipes and the full API are at <https://pavlovt.github.io/brace-auth/>. The same pages are in [docs/](docs/index.md).
+
+Choosing a library? [brace-auth and better-auth](docs/guide/comparison.md) says where the two differ and which
+fits which project.
 
 ## Status
 

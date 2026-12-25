@@ -26,8 +26,10 @@ const auth = createAuth<User>(db, {
 Check it where you protect routes:
 
 ```ts
-const needs = (role: User['role']) => async (c, next) => {
-  const user = await auth.userForToken(bearer(c.req.header('authorization')) ?? '');
+import type { MiddlewareHandler } from 'hono';
+
+const needs = (role: User['role']): MiddlewareHandler<{ Variables: { user: User } }> => async (c, next) => {
+  const user = await auth.userOf(c);
   if (!user) return c.json({ error: 'unauthorized' }, 401);
   if (user.role !== role && user.role !== 'admin') return c.json({ error: 'forbidden' }, 403);
   c.set('user', user);
@@ -48,14 +50,17 @@ import nodemailer from 'nodemailer';
 
 const transport = nodemailer.createTransport(process.env.SMTP_URL);
 const send = (to: string, subject: string, text: string) =>
-  void transport.sendMail({ from: 'My App <no-reply@example.com>', to, subject, text }).catch(console.error);
+  transport.sendMail({ from: 'My App <no-reply@example.com>', to, subject, text });
 ```
+
+It returns the promise, so when an email of the library fails, [`links.onError`](hooks.md#linkssendto-subject-text)
+hears of it.
 
 Use the same `send` for the invite link:
 
 ```ts
 const { token } = await invites.issue(email, { role }, { createdBy: admin.email });
-send(email, 'You are invited', `Open this link to choose a password:\n\n${appUrl}/invite?token=${token}\n`);
+await send(email, 'You are invited', `Open this link to choose a password:\n\n${appUrl}/invite?token=${token}\n`);
 ```
 
 ## Keep an audit log
@@ -70,7 +75,9 @@ onEvent: (c, e) =>
   void write.run(new Date().toISOString(), e.action, e.actor ?? null, e.subjectId ?? null, e.details ? JSON.stringify(e.details) : null),
 ```
 
-If you log only some requests, keep every event with `e.always` anyway: those are the failed logins.
+If you log only some requests, keep every event with `e.always` anyway: those are the tries at a login, which a log
+of logins is for. `auth.login_failed` is written for every try, before it is checked; see
+[`onEvent`](hooks.md#oneventc-event).
 
 ## Use better-sqlite3
 
@@ -93,7 +100,7 @@ Give the library your Drizzle database through `fromDrizzle`; the rest of the ap
 
 ```ts
 import { drizzle } from 'drizzle-orm/mysql2';
-import { createTables, createTokens, databaseLimits } from 'brace-auth';
+import { createTables, databaseLimits } from 'brace-auth';
 import { fromDrizzle } from 'brace-auth/drizzle';
 import { createAuth } from 'brace-auth/hono';
 
@@ -132,8 +139,10 @@ do it before the site is public.
 await auth.revokeOtherSessions(user.id);
 ```
 
-Do it when you disable an account or change its role, since a session carries nothing but the id and is read fresh on
-every request.
+It ends every session of the account and any login that was waiting for its code. A changed role needs none of this:
+the account is read on every request, so the new role applies from the next one. To shut someone out, use
+[`ban`](admin.md#banning): ending the sessions does not stop them from signing in again or from using their API
+keys.
 
 ## Remove someone
 

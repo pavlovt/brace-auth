@@ -15,8 +15,9 @@ All are ESM only. The types are exported too; this page names the values.
 
 `db` is a `Database` wherever it appears: a SQLite connection, or a `Db` such as `fromDrizzle` gives. Everything
 that reads or writes it returns a promise. Below, that is every member of what `createAuth` gives back except
-`routes`, `session` and `tokenOf`, and every method of the stores (`createTokens`, `createInvites`, `createTickets`,
-`createTwoFactor`, `createApiKeys`, `databaseLimits`).
+`routes`, `session`, `tokenOf` and `apiKeys` (the store itself), and every method of the stores (`createTokens`,
+`createInvites`, `createTickets`, `createTwoFactor`, `createApiKeys`, `databaseLimits`) except `otpSetup` of
+`createTwoFactor`, which reads nothing.
 
 ## `brace-auth/hono`
 
@@ -24,7 +25,8 @@ that reads or writes it returns a promise. Below, that is every member of what `
 
 `createAuth<U>(db, options)` makes the router for logging in, setup, signing up, invites, two-factor, emailed links,
 sessions and the account page, and gives back `{ routes, … }`. `U` is your account type: `{ id, email }` and the [`columns`](hooks.md#columns)
-you named. Every option is described in [Hooks](hooks.md).
+you named. Every option is described in [Hooks](hooks.md), and the parts of `links` in
+[Invites and links](invites-and-links.md#password-reset-and-magic-links).
 
 | Option | Required | |
 | --- | --- | --- |
@@ -54,13 +56,13 @@ What it gives back:
 | Member | Does |
 | --- | --- |
 | `routes` | The Hono router; mount it with `app.route('/auth', auth.routes)` |
-| `ready` | A promise: settled when the database has every column the library needs, refused with what is missing otherwise |
+| `ready` | A promise: settled when the database has every column the library needs and the stored authenticator secrets fit the `encryptionKey`; refused with the reason otherwise |
 | `userForToken(token)` | The user of a session token, or `undefined` |
 | `userOf(c)`, `tokenOf(c)` | The signed-in user of a request and its token, wherever the session keeps it |
 | `session` | The session transport in use; ask `session.refuses?.(c)` in front of your own routes with cookies |
 | `mustSetUpTwoFactor(userId)` | Two-factor is required and the user has not set it up |
 | `accountById(id)`, `accountByEmail(email)` | An account as your app sees it, or `undefined` |
-| `createAccount(email, passwordHash, how)` | Makes an account through `newAccount`; `null` when refused |
+| `createAccount(email, passwordHash, how)` | Makes an account through `newAccount` and gives `{ account, values }`, the account and the columns `newAccount` returned; `null` when refused |
 | `signIn(c, user, via, skipCode?)` | Ends a sign-in someone else vouched for: the code step if it is on, else a session |
 | `ticketUser(ticket)` | The user a code-step ticket is for |
 | `finishTicket(c, ticket, user, via)` | Ends the code step with something done elsewhere |
@@ -85,7 +87,8 @@ What it gives back:
 ### `createPasskeys`
 
 `createPasskeys(db, options)` gives `{ routes, enabled }`. The options are shown in [Passkeys](passkeys.md#adding-the-router);
-`limits` is as in `createAuth`.
+`limits` is as in `createAuth`, and `session` is the transport of `createAuth`: pass `session: auth.session` with
+cookie sessions.
 
 ### `createOAuth`
 
@@ -108,7 +111,7 @@ What it gives back:
 | `createApiKeys(db)` | The store of [API keys](api-keys.md#making-them-yourself): `issue`, `verify`, `list`, `revoke`, `revokeAll` |
 | `createTokens(db)` | Single-use tokens: `issue`, `find`, `consume`, `revoke`; see [Invites and links](invites-and-links.md#tokens-on-their-own) |
 | `lifetimes` | Minutes each kind of token lasts: `reset` 30, `magic` 15, `verify` 1440, `exchange` 2 |
-| `createInvites(db, { days })` | `issue`, `find`, `get`, `list`, `revoke`; see [Invites and links](invites-and-links.md#invites) |
+| `createInvites(db, { days }?)` | `issue`, `find`, `get`, `list`, `revoke`, `use`; an invite lasts 7 days unless `days` says otherwise; see [Invites and links](invites-and-links.md#invites) |
 | `createTickets(db)` | What a login keeps between two steps, in `auth_tickets`: `keep(kind, subjectId, email, minutes, value?)`, `find(kind, value)`, `take(kind, value)`, `revoke(kind, subjectId)` |
 
 ### Two-factor
@@ -156,12 +159,12 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 
 | Route | Needs | Answers |
 | --- | --- | --- |
-| `GET /status` | | `setupRequired`, and `providers`, `passkeys`, `passwordReset`, `magicLinks`, `emailCodes`, `signUp`, `outside` when they apply |
+| `GET /status` | | `setupRequired`, and `providers`, `passkeys`, `passwordReset`, `magicLinks`, `emailCodes`, `signUp` when they apply; `outside` and `passwordLogin` when `external` is given; then the keys of `status` |
 | `POST /setup` | | `201 { token, user }` for the first account; `409 setup_done` after |
 | `POST /login` | | `{ token, user }` or `{ twoFactor: true, ticket }`; with cookie sessions every `token` is left out and a cookie is set |
 | `POST /login/code` | ticket | `{ token, user }` |
-| `POST /logout` | token | `204` |
-| `GET /me` | token | `{ user, …me(user), twoFactor: { enabled, required } }`, and `impersonatedBy` in such a session |
+| `POST /logout` | | `204`; ends the session of the token, when one is sent |
+| `GET /me` | token | `{ user, …me(user), twoFactor: { enabled, required } }`, with `impersonatedBy` in such a session, or `outside: true` for a user that `external` named |
 | `GET /two-factor` | token | The state and any setup in progress |
 | `POST /two-factor/setup` | token | `{ secret, uri, qr }` |
 | `POST /two-factor/enable` | token, code, password | `{ backupCodes }` |
@@ -205,31 +208,34 @@ All are relative to where you mounted the router. Bodies and answers are JSON. A
 
 | Route | Needs | Answers |
 | --- | --- | --- |
-| `POST /oauth/:provider/start` | | `{ url, binding }` |
+| `POST /oauth/:provider/start` | token, when the body has `link: true` | `{ url, binding }`; `502 oauth_unavailable` when the provider cannot be reached |
 | `POST /oauth/:provider/callback` | | Apple only: sends the browser on to your page |
 | `POST /oauth/:provider/finish` | | `{ token, user }`, `{ twoFactor, ticket }` or `{ linked: true }` |
 | `GET /identities` | token | The providers linked to the user |
 | `DELETE /identities/:provider` | token, password | `204`, or `409 last_sign_in` |
 
-"token" is `Authorization: Bearer <token>`. "ticket" is the value from the password step, sent in the body.
+"token" is `Authorization: Bearer <token>`, or the session cookie with [`cookieSession()`](sessions.md#cookie-sessions).
+"ticket" is the value from the password step, sent in the body.
 
 ## Errors
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 400 | `invalid` | The body failed its schema, or `checkPassword` refused the password; `issues` says where |
+| 400 | `invalid` | The body failed its schema, or `checkPassword` refused the password; `issues` says where. A bad `callbackUrl` at a provider's `finish` has no `issues` |
 | 400 | `invalid_code` | A wrong code when changing two-factor |
 | 400 | `oauth_failed` | A provider flow failed |
 | 401 | `unauthorized` | No token, or an unknown or expired one |
 | 401 | `invalid_credentials` | A wrong password or an unknown email, which look the same |
 | 401 | `invalid_code`, `login_expired` | A wrong code, or a ticket that ran out |
-| 401 | `passkey_failed` | A passkey was not accepted |
-| 403 | `refused`, `no_account` | `newAccount` or `mayDeleteAccount` said no, or a honeypot was filled |
+| 400, 401 | `passkey_failed` | A passkey was not accepted: `400` when adding one, `401` when signing in |
+| 403 | `refused`, `no_account` | `newAccount` or `mayDeleteAccount` said no, or a honeypot was filled at a sign-up without verification |
+| 403 | `cross_site` | With cookie sessions: a request that another site started |
 | 403 | `banned` | The account is banned; told only after the right password or link |
-| 403 | `impersonating` | An admin signed in as the user tried something that asks for the password |
+| 403 | `impersonating` | An admin signed in as the user tried something only the user may do; see [Admin](admin.md#signing-in-as-a-user) |
 | 403 | `sign_in_again` | Passwordless accounts need a session under 10 minutes old for sensitive changes |
-| 404 | `not_found` | An unknown invite, link or provider |
+| 404 | `not_found` | An unknown invite, link, provider, session, API key or passkey, or magic links when they are off |
 | 404 | `password_login_off` | `passwordLogin` is `false` |
 | 409 | `setup_required` | Signing up before the first account was made at `/setup` |
 | 409 | `setup_done`, `email_taken`, `already_enabled`, `not_enabled`, `no_setup`, `last_sign_in` | The state does not allow it |
-| 429 | `too_many_attempts` | Locked or limited; `Retry-After` says for how many seconds |
+| 429 | `too_many_attempts` | Locked or limited; the `Retry-After` header and `retryAfter` in the body say for how many seconds |
+| 502 | `oauth_unavailable` | A provider flow could not be started, such as when the provider cannot be reached |
