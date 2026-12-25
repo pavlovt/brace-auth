@@ -25,8 +25,9 @@ createAuth(db, { /* … */ encryptionKey: process.env.AUTH_KEY });
 
 The key is a secret of your app, 32 characters or more, kept outside the database. With it, a copy of the database
 alone cannot make codes. Secrets that were stored before are encrypted when `createAuth` runs. Keep the key: once
-secrets are encrypted, `createAuth` throws at the start when it is given another key or none, because every code
-would be refused.
+secrets are encrypted, an app that is given another key or none does not work, because every code would be refused:
+`auth.ready` is refused with the reason, and so is every request. `await auth.ready` at the start stops the app
+there.
 
 Without a key, someone with the database can make codes for the accounts that have two-factor on. They would still
 need the password.

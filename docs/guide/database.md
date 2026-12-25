@@ -184,13 +184,17 @@ The rest of the upgrade:
   itself) adds the new table `auth_tickets` and makes `auth_limits` anew, with other column names; its counts are
   lost, which unlocks whoever was locked out.
 - `createAuth` no longer throws when the database lacks a column. `auth.ready` is refused instead, and so is every
-  request. `await auth.ready` at the start if you want the old behaviour.
+  request. `await auth.ready` at the start if you want the old behaviour. A database that could not be reached is
+  asked again by the next request, so a server that starts before its database recovers by itself.
 - A `Db` you wrapped by hand, with `prepare` and `exec`, still fits when it is a SQLite connection: it needs `run`
   and `all` on its statements, and no longer `get`.
 - `links.send` is no longer waited for or allowed to fail the request: a failure goes to `links.onError`, or to the
   console. [`links.compose`](hooks.md#linkscomposemail) is new, for emails in your own words.
 - A wrong password, code or sign-in code is counted before it is checked instead of after, so tries made at once
   cannot all be checked. Nothing changes for one try at a time.
+- A store of limits of your own, given as `limits`, needs a fourth function beside `hit`, `blocked` and `clear`:
+  `undo(key)` takes back the last hit, and is called when a counted try turns out to be right. `createAuth` throws
+  when it is missing. Each of the four may now return a promise.
 - Sign-in codes by email and pending sign-ups that were on their way stay valid. A two-factor ticket or a passkey
   challenge that was in the memory of the old process is gone with it, as after any restart.
 - New tables no longer have the check constraints that named the subjects `user` and `visitor`; tables that have

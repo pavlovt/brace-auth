@@ -97,7 +97,7 @@ export function authTables<T extends Record<string, ColumnBuilderBase> = {}>(use
 			credentialId: longId('credential_id').primaryKey(),
 			userId: userId(),
 			publicKey: blob('public_key').notNull(),
-			counter: int('counter').notNull(),
+			counter: bigint('counter', { mode: 'number' }).notNull(),
 			transports: text('transports'),
 			name: string('name').notNull(),
 			createdAt: string('created_at').notNull(),

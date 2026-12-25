@@ -6,7 +6,7 @@ import { Hono, type Context } from 'hono';
 import type { createAuth } from './auth.ts';
 import { hashToken } from './crypto.ts';
 import { bearerSession } from './session.ts';
-import { open, userRealm, type Database } from './db.ts';
+import { lock, open, userRealm, type Database } from './db.ts';
 import type { Account, AuthEvent } from './events.ts';
 import { labelOf, libraryClient, type Identity, type OAuthClient, type Provider } from './providers.ts';
 
@@ -205,11 +205,13 @@ export function createOAuth<U extends Account>(
 		const body: any = await c.req.json().catch(() => null);
 		const denied = await auth.confirm(c, user, body?.password);
 		if (denied) return denied;
-		const provider = c.req.param('provider');
+		const provider = c.req.param('provider').replaceAll('\0', '');
 		const token = session.read(c) ?? '';
 		const result = await db.transaction(async () => {
 			const current = await sessionOf(c);
 			if (!current || current.id !== user.id) return { error: 'unauthorized' as const, status: 401 as const };
+			// one at a time for an account: on Postgres and MySQL two removals at once would each see the other's provider
+			await lock(db, `identities:${current.id}`);
 			// a user made by a provider has no password: the last provider is the only way in
 			const hash = (await passwordHashOf.get(current.id)) as { password_hash: string } | undefined;
 			if (!hash) return { error: 'unauthorized' as const, status: 401 as const };

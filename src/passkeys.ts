@@ -97,6 +97,11 @@ export function createPasskeys(
 	const idsOfUser = db.prepare(`SELECT credential_id FROM ${table} WHERE ${column} = ?`);
 	const insert = db.prepare(`INSERT INTO ${table} (credential_id, ${column}, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
 	// only when the counter is still the one that was checked, so one answer cannot be used twice at once
+	// Postgres gives a BIGINT as text, and refuses a NUL in an id, which no stored one has
+	const stored = async (id: unknown) => {
+		const row = String(id).includes('\0') ? undefined : ((await byId.get(String(id))) as Row | undefined);
+		return row && ({ ...row, counter: Number(row.counter) } as Row);
+	};
 	const used = db.prepare(`UPDATE ${table} SET counter = ?, last_used_at = ? WHERE credential_id = ? AND counter = ?`);
 	const remove = db.prepare(`DELETE FROM ${table} WHERE credential_id = ? AND ${column} = ?`);
 	const deleteOtherSessions = db.prepare(`DELETE FROM ${realm.sessions} WHERE ${column} = ? AND token_hash != ?`);
@@ -130,7 +135,7 @@ export function createPasskeys(
 		if (!made || (await byId.get(made.id))) return c.json({ error: 'passkey_failed' }, 400);
 		const current = await signedIn(c);
 		if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
-		const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 60) : 'Passkey';
+		const name = typeof body.name === 'string' && body.name.trim() ? body.name.replaceAll('\0', '').trim().slice(0, 60) : 'Passkey';
 		await insert.run(made.id, current.id, made.publicKey, made.counter, JSON.stringify(made.transports), name, new Date().toISOString());
 		onEvent?.(c, { action: `${realm.event.prefix}.passkey_added`, actor: current.email, realm: realm.event.realm, subjectId: current.id });
 		return c.json({ id: made.id, name }, 201);
@@ -177,7 +182,7 @@ export function createPasskeys(
 		}
 		const body: any = await c.req.json().catch(() => null);
 		const claimed = await claim(body?.response, 'login');
-		const row = claimed ? ((await byId.get(String(body.response?.id))) as Row | undefined) : undefined;
+		const row = claimed ? await stored(body.response?.id) : undefined;
 		const failed = () => {
 			onEvent?.(c, { action: `${realm.event.prefix}.login_failed`, actor: 'passkey', details: { passkey: true }, always: true });
 			return c.json({ error: 'passkey_failed' }, 401);
@@ -221,7 +226,7 @@ export function createPasskeys(
 		const user = await ticketUser(body?.ticket);
 		if (!user) return c.json({ error: 'login_expired' }, 401);
 		const claimed = await claim(body?.response, 'second');
-		const row = claimed ? ((await byId.get(String(body.response?.id))) as Row | undefined) : undefined;
+		const row = claimed ? await stored(body.response?.id) : undefined;
 		// not counted toward the lock on the email: a signature can't be guessed, so only the limit per address applies
 		const failed = () => {
 			onEvent?.(c, { action: `${realm.event.prefix}.login_failed`, actor: user.email, details: { step: 'passkey' }, always: true });

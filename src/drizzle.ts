@@ -65,11 +65,23 @@ export function fromDrizzle(drizzle: object): Db {
 	} else {
 		// the transaction a statement belongs to, when it is made inside one
 		const scope = new AsyncLocalStorage<Runner>();
+		// SQLite has one writer, and a libSQL client may have one connection: a statement made while a transaction
+		// is open would be refused, not kept waiting. So a transaction waits for the one before it and for the
+		// statements on their way, and a statement waits for the transactions that were begun before it.
+		const gated = dialect === 'sqlite';
+		let last: Promise<unknown> = Promise.resolve();
+		const onTheirWay = new Set<Promise<unknown>>();
 		const run = async (text: string, params: SqlValue[], rows: boolean) => {
-			const runner = scope.getStore() ?? db;
+			const inside = scope.getStore();
 			const query = statement(text, params);
-			if (dialect !== 'sqlite') return runner.execute!(query);
-			return rows ? runner.all!(query) : runner.run!(query);
+			if (!gated) return (inside ?? db).execute!(query);
+			if (inside) return rows ? inside.all!(query) : inside.run!(query);
+			await last;
+			const answer = Promise.resolve(rows ? db.all!(query) : db.run!(query));
+			const done = () => void onTheirWay.delete(settled);
+			const settled: Promise<void> = answer.then(done, done);
+			onTheirWay.add(settled);
+			return answer;
 		};
 		made = {
 			dialect,
@@ -77,7 +89,13 @@ export function fromDrizzle(drizzle: object): Db {
 			run: async (text, params) => ({ changes: changesOf(await run(text, params, false)) }),
 			transaction<T>(fn: () => Promise<T>): Promise<T> {
 				if (scope.getStore()) return fn();
-				return db.transaction((tx) => scope.run(tx, fn), dialect === 'sqlite' ? { behavior: 'immediate' } : undefined) as Promise<T>;
+				if (!gated) return db.transaction((tx) => scope.run(tx, fn)) as Promise<T>;
+				const mine = last.then(async () => {
+					await Promise.all(onTheirWay);
+					return db.transaction((tx) => scope.run(tx, fn), { behavior: 'immediate' });
+				});
+				last = mine.catch(() => {});
+				return mine as Promise<T>;
 			},
 		};
 	}

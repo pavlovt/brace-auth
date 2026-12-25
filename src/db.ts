@@ -286,7 +286,8 @@ export const tables: TableShape[] = [
 			column('credential_id', 'longId', { primary: true }),
 			column('user_id', 'id', { required: true, references: 'users' }),
 			column('public_key', 'blob', required),
-			column('counter', 'integer', required),
+			// a WebAuthn counter is an unsigned 32-bit number, more than INTEGER holds on Postgres and MySQL
+			column('counter', 'bigint', required),
 			column('transports', 'text'),
 			column('name', 'string', required),
 			column('created_at', 'string', required),

@@ -255,14 +255,25 @@ export function createAuth<U extends Account>(
 	const verifySignUp = signUpOptions.verify ?? !!links;
 	if (signUpOn && verifySignUp && !links) throw new Error('brace-auth: signUp with verify needs links, to send the email');
 
-	const ready = (async () => {
+	const check = async () => {
 		const lacking = await missingColumns(db);
 		if (lacking.length) {
 			throw new Error(`brace-auth: the database lacks ${lacking.join(', ')}. Call createTables(db) or upgradeTables(db) before createAuth, or run the migration of your own schema.`);
 		}
 		await factors.ready();
-	})();
-	// said again to every request, and to whoever awaits `ready`; not an unhandled rejection besides
+	};
+	// What the library itself finds wrong stays wrong, and is said again to every request. A database that could not
+	// be reached is asked again by the next request: a server may start before its database does.
+	let checked: Promise<void> | undefined;
+	const whenReady = (): Promise<void> => {
+		checked ??= check().catch((e) => {
+			if (!(e instanceof Error && e.message.startsWith('brace-auth:'))) checked = undefined;
+			throw e;
+		});
+		return checked;
+	};
+	const ready = whenReady();
+	// not an unhandled rejection besides
 	ready.catch(() => {});
 
 	// a count is a string from Postgres
@@ -379,6 +390,8 @@ export function createAuth<U extends Account>(
 	// right, so tries made at once cannot all be checked before the lock sees any of them.
 	const failures = limits('login.email', { max: maxFailures, windowMs: lockMinutes * 60_000 });
 	const failuresFrom = limits('login.address', { max: 30, windowMs: lockMinutes * 60_000 });
+	// a store of limits written for 0.4 has no `undo`: said here, not as a 500 on the first right password
+	if (typeof (failures as { undo?: unknown }).undo !== 'function') throw new Error('brace-auth: a limiter of `limits` needs undo(key), which takes back the last hit');
 
 	const tooMany = (c: Context, wait: number) => {
 		c.header('Retry-After', String(wait));
@@ -425,13 +438,16 @@ export function createAuth<U extends Account>(
 	// Serialize concurrent first-run setup calls in-process before hashing so two racers don't both pay scrypt.
 	let setupLock: Promise<unknown> = Promise.resolve();
 
+	// no stored value has a NUL in it, and Postgres refuses one in a statement: such an email is nobody's
+	const plain = (text: string) => (text.includes('\0') ? '' : text);
+
 	// a hash to check against when the email is unknown or the account has no password, so all failures take as long
 	const dummyHash = hashPassword(randomUUID());
 
 	const routes = new Hono();
 
 	routes.use(async (_c, next) => {
-		await ready;
+		await whenReady();
 		await next();
 	});
 
@@ -491,7 +507,7 @@ export function createAuth<U extends Account>(
 	routes.post('/login', async (c) => {
 		const body: any = await c.req.json().catch(() => null);
 		// no address is longer, and what is given here becomes the key of a limit
-		const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : '';
+		const email = typeof body?.email === 'string' ? plain(body.email).trim().toLowerCase().slice(0, 254) : '';
 		const password = typeof body?.password === 'string' ? body.password : '';
 		const ip = normalizeIp(addressOf?.(c));
 
@@ -826,7 +842,7 @@ export function createAuth<U extends Account>(
 			// guessing a code is limited like guessing a password: five wrong ones lock the email for 15 minutes
 			routes.post('/email-code/confirm', async (c) => {
 				const body: any = await c.req.json().catch(() => null);
-				const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : '';
+				const email = typeof body?.email === 'string' ? plain(body.email).trim().toLowerCase().slice(0, 254) : '';
 				const code = typeof body?.code === 'string' ? body.code.replace(/\s/g, '') : '';
 				const ip = normalizeIp(addressOf?.(c));
 				const wait = await tried(email, ip);

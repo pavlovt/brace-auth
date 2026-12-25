@@ -18,7 +18,7 @@ import { getTableConfig as sqliteConfig, text as sqliteText } from 'drizzle-orm/
 import { Hono } from 'hono';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromDrizzle } from '../src/drizzle.ts';
 import { authTables as mysqlTables } from '../src/drizzle/mysql.ts';
 import { authTables as pgTables } from '../src/drizzle/pg.ts';
@@ -134,6 +134,9 @@ if (process.env.MYSQL_URL) {
 	});
 }
 
+// a database server in a container answers slowly, more so on a busy machine
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+
 const ana = { email: 'ana@example.com', password: 'correct horse' };
 const ben = { email: 'ben@example.com', password: 'battery staple' };
 const tokenIn = (text: string) => /token=([A-Za-z0-9_-]{43})/.exec(text)![1];
@@ -192,6 +195,32 @@ describe.each(backends)('$name', ({ open }) => {
 		sent = [];
 		({ auth, app } = build());
 		await auth.ready;
+	});
+
+	it('keeps statements waiting for a transaction, and transactions for each other', async () => {
+		const limit = databaseLimits(db)('test.gate', { max: 1000, windowMs: 60_000 });
+		const work = Array.from({ length: 40 }, (_, i) => [
+			store.transaction(async () => {
+				await store.run('INSERT INTO auth_limits (id, hits, reset_at) VALUES (?, ?, ?)', [`gate:${i}`, 1, Date.now() + 3_600_000]);
+				await store.all('SELECT id FROM auth_limits WHERE id = ?', [`gate:${i}`]);
+			}),
+			Promise.resolve(limit.hit('someone')),
+		]).flat();
+		expect((await Promise.allSettled(work)).filter((one) => one.status === 'rejected')).toEqual([]);
+		expect(await store.all("SELECT id FROM auth_limits WHERE id LIKE 'gate:%'", [])).toHaveLength(40);
+	}, 60_000);
+
+	it('answers a NUL in what is sent as nobody, not as a failure of the database', async () => {
+		await setUp();
+		expect((await call('POST', '/login', { email: 'a\u0000b@example.com', password: 'whatever it is' })).status).toBe(401);
+		expect((await call('POST', '/email-code/confirm', { email: 'a\u0000b@example.com', code: '123456' })).status).toBe(401);
+	});
+
+	it('holds a passkey counter above what 32 signed bits hold', async () => {
+		const { user } = await setUp();
+		await store.run('INSERT INTO passkeys (credential_id, user_id, public_key, counter, name, created_at) VALUES (?, ?, ?, ?, ?, ?)', ['cred', user.id, new Uint8Array([1]), 3_000_000_000, 'Key', 'now']);
+		const [row] = await store.all('SELECT counter FROM passkeys WHERE credential_id = ?', ['cred']);
+		expect(Number(row.counter)).toBe(3_000_000_000);
 	});
 
 	it('has every table and column, and says which are missing', async () => {

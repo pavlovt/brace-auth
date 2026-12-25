@@ -81,11 +81,16 @@ argument `{ key }` stores the secrets encrypted, as [`encryptionKey`](security.m
 import { createTwoFactor, userRealm } from 'brace-auth';
 
 const two = createTwoFactor(db, userRealm);
-const secret = await two.begin(userId);       // a Buffer, stored but not in force
-two.otpSetup(email, secret, 'My App');  // { secret, uri, qr }
-await two.useCode(userId, '123456');          // 'app' | 'backup' | null
+await two.ready();                        // once, at the start: see below
+const secret = await two.begin(userId);   // a Buffer, stored but not in force
+two.otpSetup(email, secret, 'My App');    // { secret, uri, qr }
+await two.useCode(userId, '123456');      // 'app' | 'backup' | null
 await two.turnOn(userId);
-await two.newBackupCodes(userId);             // the ten codes, shown once
+await two.newBackupCodes(userId);         // the ten codes, shown once
 await two.enabled(userId);
 await two.reset(userId);
 ```
+
+`ready()` encrypts the secrets that were stored plain, when there is a key, and throws when the table has secrets
+that the key cannot open. `createAuth` runs it for the users; for a realm of your own, run it once before the first
+request.

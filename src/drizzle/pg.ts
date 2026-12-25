@@ -91,7 +91,7 @@ export function authTables<T extends Record<string, AnyPgColumnBuilder> = {}>(us
 			credentialId: text('credential_id').primaryKey(),
 			userId: userId(),
 			publicKey: bytea('public_key').notNull(),
-			counter: integer('counter').notNull(),
+			counter: bigint('counter', { mode: 'number' }).notNull(),
 			transports: text('transports'),
 			name: text('name').notNull(),
 			createdAt: text('created_at').notNull(),
