@@ -1,6 +1,6 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { base32, hashToken, secretBox, totp } from './crypto.ts';
-import type { Db, Realm } from './db.ts';
+import { open, type Database, type Realm } from './db.ts';
 import { qrSvg } from './qr.ts';
 
 const backupCodeCount = 10;
@@ -13,12 +13,14 @@ export type TwoFactorState = { totp_secret: string | null; totp_enabled_at: stri
  * table of the realm. With a `key`, the authenticator secrets are stored encrypted, so a copy of the database alone
  * cannot make codes; the secrets that were stored before are encrypted when this is made.
  */
-export function createTwoFactor(db: Db, realm: Realm, { key }: { key?: string } = {}) {
+export function createTwoFactor(database: Database, realm: Realm, { key }: { key?: string } = {}) {
+	const db = open(database);
 	const table = realm.accounts;
 	const stateOf = db.prepare(`SELECT totp_secret, totp_enabled_at, totp_step, backup_codes FROM ${table} WHERE id = ?`);
 	const start = db.prepare(`UPDATE ${table} SET totp_secret = ?, totp_step = NULL WHERE id = ?`);
 	const turnOn = db.prepare(`UPDATE ${table} SET totp_enabled_at = ? WHERE id = ?`);
-	const setStep = db.prepare(`UPDATE ${table} SET totp_step = ? WHERE id = ?`);
+	const setStep = db.prepare(`UPDATE ${table} SET totp_step = ? WHERE id = ? AND (totp_step IS NULL OR totp_step < ?)`);
+	const useBackupCode = db.prepare(`UPDATE ${table} SET backup_codes = ? WHERE id = ? AND backup_codes = ?`);
 	const setBackupCodes = db.prepare(`UPDATE ${table} SET backup_codes = ? WHERE id = ?`);
 	const clear = db.prepare(`UPDATE ${table} SET totp_secret = NULL, totp_enabled_at = NULL, totp_step = NULL, backup_codes = NULL WHERE id = ?`);
 
@@ -31,31 +33,34 @@ export function createTwoFactor(db: Db, realm: Realm, { key }: { key?: string } 
 		return box ? box.open(value) : null;
 	};
 
-	// a secret that cannot be read would refuse every code and lock its owner out, so say so at the start
-	const sealed = db.prepare(`SELECT totp_secret FROM ${table} WHERE totp_secret LIKE '${sealedPrefix}%'`).all() as { totp_secret: string }[];
-	if (sealed.some((row) => !box?.open(row.totp_secret))) {
-		throw new Error(`brace-auth: ${table} has authenticator secrets that were encrypted with ${box ? 'another key' : 'a key, and none was given'}. Give the key they were stored with.`);
-	}
-
-	if (box) {
-		const plain = db.prepare(`SELECT id, totp_secret FROM ${table} WHERE totp_secret IS NOT NULL AND totp_secret NOT LIKE '${sealedPrefix}%'`).all() as { id: string; totp_secret: string }[];
+	/**
+	 * Run once at the start. A secret that cannot be read would refuse every code and lock its owner out, so that is
+	 * said here; and with a key, the secrets that were stored plain are encrypted.
+	 */
+	const ready = async () => {
+		const sealed = (await db.prepare(`SELECT totp_secret FROM ${table} WHERE totp_secret LIKE '${sealedPrefix}%'`).all()) as { totp_secret: string }[];
+		if (sealed.some((row) => !box?.open(row.totp_secret))) {
+			throw new Error(`brace-auth: ${table} has authenticator secrets that were encrypted with ${box ? 'another key' : 'a key, and none was given'}. Give the key they were stored with.`);
+		}
+		if (!box) return;
+		const plain = (await db.prepare(`SELECT id, totp_secret FROM ${table} WHERE totp_secret IS NOT NULL AND totp_secret NOT LIKE '${sealedPrefix}%'`).all()) as { id: string; totp_secret: string }[];
 		const keep = db.prepare(`UPDATE ${table} SET totp_secret = ? WHERE id = ? AND totp_secret = ?`);
-		for (const row of plain) keep.run(box.seal(Buffer.from(row.totp_secret, 'base64')), row.id, row.totp_secret);
-	}
+		for (const row of plain) await keep.run(box.seal(Buffer.from(row.totp_secret, 'base64')), row.id, row.totp_secret);
+	};
 
-	const state = (id: string) => stateOf.get(id) as TwoFactorState | undefined;
-	const enabled = (id: string) => !!state(id)?.totp_enabled_at;
+	const state = async (id: string) => (await stateOf.get(id)) as TwoFactorState | undefined;
+	const enabled = async (id: string) => !!(await state(id))?.totp_enabled_at;
 
 	/** New backup codes, replacing the old ones. Only their hashes are kept, so they are shown once. */
-	const newBackupCodes = (id: string) => {
+	const newBackupCodes = async (id: string) => {
 		const codes = Array.from({ length: backupCodeCount }, () => String(randomInt(0, 1e10)).padStart(10, '0'));
-		setBackupCodes.run(JSON.stringify(codes.map(hashToken)), id);
+		await setBackupCodes.run(JSON.stringify(codes.map(hashToken)), id);
 		return codes.map((code) => `${code.slice(0, 5)}-${code.slice(5)}`);
 	};
 
 	/** Checks a code from the app or a backup code, and uses it up, so neither works twice. */
-	const useCode = (id: string, input: unknown): 'app' | 'backup' | null => {
-		const row = state(id);
+	const useCode = async (id: string, input: unknown): Promise<'app' | 'backup' | null> => {
+		const row = await state(id);
 		const code = typeof input === 'string' ? input.replace(/[\s-]/g, '') : '';
 		if (!row?.totp_secret) return null;
 		if (/^\d{6}$/.test(code)) {
@@ -65,7 +70,8 @@ export function createTwoFactor(db: Db, realm: Realm, { key }: { key?: string } 
 			// a step either side allows for a phone whose clock is a little off
 			for (const step of [now - 1, now, now + 1]) {
 				if (step > (row.totp_step ?? -1) && timingSafeEqual(Buffer.from(totp(secret, step)), Buffer.from(code))) {
-					setStep.run(step, id);
+					// only the one that moved the step on has used the code, so it does not work twice at once
+					if (!(await setStep.run(step, id, step)).changes) return null;
 					return 'app';
 				}
 			}
@@ -73,7 +79,8 @@ export function createTwoFactor(db: Db, realm: Realm, { key }: { key?: string } 
 			const hashes = JSON.parse(row.backup_codes) as string[];
 			const at = hashes.indexOf(hashToken(code));
 			if (at >= 0) {
-				setBackupCodes.run(JSON.stringify(hashes.toSpliced(at, 1)), id);
+				// only the one that took it out of the list as it was has used it
+				if (!(await useBackupCode.run(JSON.stringify(hashes.toSpliced(at, 1)), id, row.backup_codes)).changes) return null;
 				return 'backup';
 			}
 		}
@@ -94,15 +101,16 @@ export function createTwoFactor(db: Db, realm: Realm, { key }: { key?: string } 
 		useCode,
 		otpSetup,
 		/** The authenticator secret of an account, decrypted; null when there is none or it cannot be read. */
-		secret: (id: string) => readSecret(state(id)?.totp_secret ?? null),
+		secret: async (id: string) => readSecret((await state(id))?.totp_secret ?? null),
+		ready,
 		/** Starts setting up: a new secret, not yet in force. */
-		begin(id: string) {
+		async begin(id: string) {
 			const secret = randomBytes(20);
-			start.run(stored(secret), id);
+			await start.run(stored(secret), id);
 			return secret;
 		},
-		turnOn: (id: string) => void turnOn.run(new Date().toISOString(), id),
+		turnOn: async (id: string) => void (await turnOn.run(new Date().toISOString(), id)),
 		/** Turns two-factor login off and forgets the secret and the backup codes. */
-		reset: (id: string) => void clear.run(id),
+		reset: async (id: string) => void (await clear.run(id)),
 	};
 }

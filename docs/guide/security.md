@@ -60,11 +60,15 @@ const passkeys = createPasskeys(db, { /* … */ limits });
 ```
 
 Use it whenever you run more than one process. It costs one small write per counted request. `limits` takes any
-function `(name, { max, windowMs }) => { hit, blocked, clear }`, so a store of your own fits too; it has to answer
-at once, not with a promise.
+function `(name, { max, windowMs }) => { hit, blocked, undo, clear }`, so a store of your own fits too, such as one
+in Redis; each of the four may answer at once or with a promise.
 
-The tickets of the two-factor code step and the challenges of passkeys are still kept in memory for their five
-minutes, so with several processes the two steps of such a login have to reach the same one.
+A wrong password or code is counted before it is checked, and the count is taken back when it was right. So tries
+made at the same moment cannot all be checked before the lock has seen any of them: of twelve at once, five are
+checked and seven are refused.
+
+The tickets of the two-factor code step and the challenges of passkeys are kept in the database, in `auth_tickets`,
+so the two steps of such a login may reach different processes.
 
 ## What the answers do not give away
 

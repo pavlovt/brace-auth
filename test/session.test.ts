@@ -15,9 +15,9 @@ function build(options?: CookieSessionOptions) {
 	const auth = createAuth<User>(db, { issuer: 'Test App', me: () => ({}), newAccount: () => ({}), session });
 	const app = new Hono();
 	app.route('/auth', auth.routes);
-	app.post('/notes', (c) => {
+	app.post('/notes', async (c) => {
 		if (auth.session.refuses?.(c)) return c.json({ error: 'cross_site' }, 403);
-		return auth.userOf(c) ? c.json({ ok: true }, 201) : c.json({ error: 'unauthorized' }, 401);
+		return await auth.userOf(c) ? c.json({ ok: true }, 201) : c.json({ error: 'unauthorized' }, 401);
 	});
 	return { app, auth };
 }
@@ -32,10 +32,10 @@ const call = (app: Hono, method: string, path: string, body?: unknown, headers: 
 /** The cookie a response sets, as a browser would send it back. */
 const cookieOf = (response: Response) => (response.headers.get('set-cookie') ?? '').split(';')[0];
 
-beforeEach(() => {
+beforeEach(async () => {
 	db = new DatabaseSync(':memory:');
 	db.exec('PRAGMA foreign_keys = ON');
-	createTables(db);
+	await createTables(db);
 });
 
 describe('cookie sessions', () => {
@@ -159,7 +159,7 @@ describe('bearer sessions', () => {
 		const { token } = (await setup.json()) as { token: string };
 		expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
 		const request = new Request('http://app.test/x', { headers: { authorization: `Bearer ${token}` } });
-		const probe = new Hono().get('/x', (c) => c.json({ token: auth.tokenOf(c), email: auth.userOf(c)?.email }));
+		const probe = new Hono().get('/x', async (c) => c.json({ token: auth.tokenOf(c), email: (await auth.userOf(c))?.email }));
 		expect(await (await probe.request(request)).json()).toEqual({ token, email: ana.email });
 	});
 });

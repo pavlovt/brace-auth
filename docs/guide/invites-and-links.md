@@ -12,7 +12,7 @@ library has the routes that accept it.
 import { createInvites } from 'brace-auth';
 
 const invites = createInvites(db);                       // links last 7 days; createInvites(db, { days: 14 })
-const { invite, token } = invites.issue('ed@example.com', { role: 'editor' }, { createdBy: admin.email });
+const { invite, token } = await invites.issue('ed@example.com', { role: 'editor' }, { createdBy: admin.email });
 // send `https://app.example.com/invite?token=${token}` to ed@example.com
 ```
 
@@ -44,7 +44,7 @@ The rest of managing invites is yours:
 Pass `userId` to make an invite for an account that exists:
 
 ```ts
-invites.issue(user.email, {}, { userId: user.id, createdBy: admin.email });
+await invites.issue(user.email, {}, { userId: user.id, createdBy: admin.email });
 ```
 
 `GET /auth/invite/<token>` then answers `reset: true`, and `POST` sets that user's password and ends all their
@@ -126,9 +126,9 @@ without it, all requests share one address.
 
 ```ts
 const tokens = createTokens(db);
-const token = tokens.issue('verify', 'user', user.id, user.email);   // replaces the user's older 'verify' token
-tokens.consume(token, 'verify');   // { kind, subject, subject_id, email, extra }, once; then undefined
-tokens.revoke('user', user.id);    // drops all of the user's tokens, or pass a kind as a third argument
+const token = await tokens.issue('verify', 'user', user.id, user.email);   // replaces the user's older 'verify' token
+await tokens.consume(token, 'verify');   // { kind, subject, subject_id, email, extra }, once; then undefined
+await tokens.revoke('user', user.id);    // drops all of the user's tokens, or pass a kind as a third argument
 ```
 
 Kinds are `reset`, `magic`, `verify` and `exchange`, which last 30 minutes, 15 minutes, 24 hours and 2 minutes.

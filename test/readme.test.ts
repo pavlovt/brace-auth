@@ -8,7 +8,7 @@ import { createAuth } from '../src/hono.ts';
 it('runs the README example', async () => {
 	const db = new DatabaseSync(':memory:');
 	db.exec('PRAGMA foreign_keys = ON');
-	createTables(db);
+	await createTables(db);
 
 	const auth = createAuth(db, {
 		issuer: 'My App',
@@ -18,8 +18,8 @@ it('runs the README example', async () => {
 
 	const app = new Hono();
 	app.route('/auth', auth.routes);
-	app.get('/private', (c) => {
-		const user = auth.userForToken(bearer(c.req.header('authorization')) ?? '');
+	app.get('/private', async (c) => {
+		const user = await auth.userForToken(bearer(c.req.header('authorization')) ?? '');
 		return user ? c.json({ hello: user.email }) : c.json({ error: 'unauthorized' }, 401);
 	});
 

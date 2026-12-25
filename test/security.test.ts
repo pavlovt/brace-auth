@@ -15,7 +15,7 @@ vi.mock('../src/crypto.ts', async (importOriginal) => {
 });
 
 import * as cryptoMod from '../src/crypto.ts';
-import { createInvites, createLimiter, createTables, createTokens, totp, userRealm, type Db, type OAuthClient, type WebAuthn } from '../src/index.ts';
+import { createInvites, createLimiter, createTables, createTokens, totp, userRealm, type SqliteConnection, type OAuthClient, type WebAuthn } from '../src/index.ts';
 import { createAuth, createOAuth, createPasskeys } from '../src/hono.ts';
 
 const ana = { email: 'ana@example.com', password: 'correct horse' };
@@ -25,10 +25,10 @@ const clientData = (challenge: string) => Buffer.from(JSON.stringify({ challenge
 describe('WP-07 security guards', () => {
 	let db: DatabaseSync;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		db = new DatabaseSync(':memory:');
 		db.exec('PRAGMA foreign_keys = ON');
-		createTables(db);
+		await createTables(db);
 		vi.mocked(cryptoMod.hashPassword).mockClear();
 		vi.mocked(cryptoMod.verifyPassword).mockClear();
 		vi.mocked(cryptoMod.verifyPassword).mockImplementation(defaultVerifyPassword);
@@ -40,7 +40,7 @@ describe('WP-07 security guards', () => {
 
 	it('checks setup inside BEGIN IMMEDIATE and skips scrypt once setup is complete', async () => {
 		const trace: string[] = [];
-		const tracedDb: Db = {
+		const tracedDb: SqliteConnection = {
 			exec(sql) {
 				trace.push(sql.trim());
 				db.exec(sql);
@@ -51,10 +51,6 @@ describe('WP-07 security guards', () => {
 					run(...params) {
 						trace.push(`run:${sql}`);
 						return stmt.run(...params);
-					},
-					get(...params) {
-						trace.push(`get:${sql}`);
-						return stmt.get(...params);
 					},
 					all(...params) {
 						trace.push(`all:${sql}`);
@@ -78,7 +74,7 @@ describe('WP-07 security guards', () => {
 		expect(beginAt).toBeGreaterThanOrEqual(0);
 		expect(commitAt).toBeGreaterThan(beginAt);
 		const insideTx = trace.slice(beginAt, commitAt + 1);
-		expect(insideTx.some((s) => s.startsWith('get:SELECT count(*) AS n FROM users'))).toBe(true);
+		expect(insideTx.some((s) => s.startsWith('all:SELECT count(*) AS n FROM users'))).toBe(true);
 		expect(insideTx.some((s) => s.startsWith('run:INSERT INTO users'))).toBe(true);
 
 		vi.mocked(cryptoMod.hashPassword).mockClear();
@@ -113,7 +109,7 @@ describe('WP-07 security guards', () => {
 		try {
 			db1.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
 			db2.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
-			createTables(db1);
+			await createTables(db1);
 			const a1 = new Hono().route('/auth', createAuth(db1, { issuer: 'T', me: () => ({}), newAccount: () => ({}) }).routes);
 			const a2 = new Hono().route('/auth', createAuth(db2, { issuer: 'T', me: () => ({}), newAccount: () => ({}) }).routes);
 			const [r1, r2] = await Promise.all([
@@ -222,7 +218,7 @@ describe('WP-07 security guards', () => {
 		expect(cryptoMod.hashPassword).not.toHaveBeenCalled();
 
 		// Valid invite & valid reset token still work
-		const inv = createInvites(db).issue('ed@example.com', {});
+		const inv = await createInvites(db).issue('ed@example.com', {});
 		const joined = await app.request(`/auth/invite/${inv.token}`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -232,7 +228,7 @@ describe('WP-07 security guards', () => {
 		expect(cryptoMod.hashPassword).toHaveBeenCalledTimes(1);
 
 		const ed = (await joined.json()) as { user: { id: string } };
-		const resetToken = tokens.issue('reset', 'user', ed.user.id, 'ed@example.com');
+		const resetToken = await tokens.issue('reset', 'user', ed.user.id, 'ed@example.com');
 		const resetRes = await app.request('/auth/password-reset/confirm', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -242,52 +238,52 @@ describe('WP-07 security guards', () => {
 		expect(cryptoMod.hashPassword).toHaveBeenCalledTimes(2);
 	});
 
-	it('sweeps expired entries at capacity even when active entries are ahead in LRU order', () => {
+	it('sweeps expired entries at capacity even when active entries are ahead in LRU order', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(1_000_000);
 		const limiter = createLimiter({ max: 2, windowMs: 60_000 });
 
 		// Create 'exp' first (expires at t+60s)
-		expect(limiter.hit('exp')).toBe(0);
+		expect(await limiter.hit('exp')).toBe(0);
 		// Create 'active' later (expires at t+70s) and lock it
 		vi.advanceTimersByTime(10_000);
-		expect(limiter.hit('active')).toBe(0);
-		expect(limiter.hit('active')).toBe(0);
-		expect(limiter.blocked('active')).toBeGreaterThan(0);
+		expect(await limiter.hit('active')).toBe(0);
+		expect(await limiter.hit('active')).toBe(0);
+		expect(await limiter.blocked('active')).toBeGreaterThan(0);
 
 		// Fill up to 10,000 entries and re-hit 'exp' last so 'active' sits at the head of LRU ahead of 'exp'
 		vi.advanceTimersByTime(10_000);
-		for (let i = 0; i < 9_997; i++) limiter.hit(`k${i}`);
-		expect(limiter.hit('exp')).toBe(0);
+		for (let i = 0; i < 9_997; i++) await limiter.hit(`k${i}`);
+		expect(await limiter.hit('exp')).toBe(0);
 
 		// Advance past 'exp' expiry (t+65s) while 'active' is still valid (until t+70s)
 		vi.advanceTimersByTime(45_000);
-		expect(limiter.hit('trigger')).toBe(0);
+		expect(await limiter.hit('trigger')).toBe(0);
 
 		// Active entry must survive while expired 'exp' was evicted
-		expect(limiter.blocked('active')).toBeGreaterThan(0);
+		expect(await limiter.blocked('active')).toBeGreaterThan(0);
 		// If 'exp' had not been dropped, hitting it twice with max=2 would count 3 > max; fresh starts at 1
-		expect(limiter.hit('exp')).toBe(0);
-		expect(limiter.hit('exp')).toBe(0);
-		expect(limiter.blocked('exp')).toBeGreaterThan(0);
+		expect(await limiter.hit('exp')).toBe(0);
+		expect(await limiter.hit('exp')).toBe(0);
+		expect(await limiter.blocked('exp')).toBeGreaterThan(0);
 	});
 
-	it('refreshes LRU order on blocked() for actively locked keys so unrelated traffic cannot evict them', () => {
+	it('refreshes LRU order on blocked() for actively locked keys so unrelated traffic cannot evict them', async () => {
 		const limiter = createLimiter({ max: 2, windowMs: 60_000 });
-		limiter.hit('locked');
-		limiter.hit('locked');
-		limiter.hit('victim');
-		limiter.hit('victim');
-		expect(limiter.blocked('locked')).toBeGreaterThan(0);
-		expect(limiter.blocked('victim')).toBeGreaterThan(0);
+		await limiter.hit('locked');
+		await limiter.hit('locked');
+		await limiter.hit('victim');
+		await limiter.hit('victim');
+		expect(await limiter.blocked('locked')).toBeGreaterThan(0);
+		expect(await limiter.blocked('victim')).toBeGreaterThan(0);
 
 		for (let i = 0; i < 10_005; i++) {
-			if (i === 5_000) expect(limiter.blocked('locked')).toBeGreaterThan(0);
-			limiter.hit(`noise${i}`);
+			if (i === 5_000) expect(await limiter.blocked('locked')).toBeGreaterThan(0);
+			await limiter.hit(`noise${i}`);
 		}
 
-		expect(limiter.blocked('locked')).toBeGreaterThan(0);
-		expect(limiter.blocked('victim')).toBe(0);
+		expect(await limiter.blocked('locked')).toBeGreaterThan(0);
+		expect(await limiter.blocked('victim')).toBe(0);
 	});
 
 	it('rejects /two-factor/enable and /two-factor/disable with 401 if the session is revoked during confirm()', async () => {
@@ -371,13 +367,13 @@ describe('WP-07 security guards', () => {
 			settings: { rpId: 'app.test', rpName: 'Test App', origins: ['https://app.test'] },
 			realm: userRealm,
 			webauthn,
-			personById: (id) => auth.accountById(id),
-			sessionUser: (t) => auth.userForToken(t),
-			startSession: (c, user, via) => auth.signIn(c, user, via, true),
-			ticketUser: (t) => auth.ticketUser(t),
-			finishTicket: (c, t, user, via) => auth.finishTicket(c, t, user, via),
+			personById: async (id) => await auth.accountById(id),
+			sessionUser: async (t) => await auth.userForToken(t),
+			startSession: async (c, user, via) => await auth.signIn(c, user, via, true),
+			ticketUser: async (t) => await auth.ticketUser(t),
+			finishTicket: async (c, t, user, via) => await auth.finishTicket(c, t, user, via),
 			confirm: (c, user, password) => auth.confirm(c, user, password),
-			revokeTickets: (id) => auth.revokeTickets(id),
+			revokeTickets: async (id) => await auth.revokeTickets(id),
 		});
 		const app = new Hono().route('/auth', auth.routes).route('/auth', oauth.routes).route('/auth', passkeys.routes);
 
@@ -444,7 +440,7 @@ describe('WP-07 security guards', () => {
 		expect(delPasskey.status).toBe(401);
 		expect(db.prepare('SELECT credential_id FROM passkeys').all()).toHaveLength(1);
 		expect((await app.request('/auth/me', { headers: { authorization: `Bearer ${t3}` } })).status).toBe(200);
-		expect(auth.ticketUser(pending)).toBeDefined();
+		expect(await auth.ticketUser(pending)).toBeDefined();
 
 		// Revoke t3 mid-flight during confirm() on DELETE /identities/:provider
 		vi.mocked(cryptoMod.verifyPassword).mockImplementationOnce(async (password, stored) => {
@@ -486,7 +482,7 @@ describe('WP-07 security guards', () => {
 
 		// Also verify DELETE /identities/:provider returns 401 cleanly even if userForToken returned a stale user after user deletion
 		const staleAuth = {
-			userForToken: () => ({ id: 'deleted-id', email: 'gone@example.com' }),
+			userForToken: async () => ({ id: 'deleted-id', email: 'gone@example.com' }),
 			signIn: auth.signIn,
 			accountById: auth.accountById,
 			accountByEmail: auth.accountByEmail,
@@ -510,7 +506,7 @@ describe('WP-07 security guards', () => {
 
 	it('serializes DELETE /identities/:provider inside BEGIN IMMEDIATE so concurrent unlinks cannot leave zero login methods', async () => {
 		const trace: string[] = [];
-		const tracedDb: Db = {
+		const tracedDb: SqliteConnection = {
 			exec(sql) {
 				trace.push(sql.trim());
 				db.exec(sql);
@@ -521,10 +517,6 @@ describe('WP-07 security guards', () => {
 					run(...params) {
 						trace.push(`run:${sql}`);
 						return stmt.run(...params);
-					},
-					get(...params) {
-						trace.push(`get:${sql}`);
-						return stmt.get(...params);
 					},
 					all(...params) {
 						trace.push(`all:${sql}`);
@@ -579,7 +571,7 @@ describe('WP-07 security guards', () => {
 		expect(beginAt).toBeGreaterThanOrEqual(0);
 		expect(commitAt).toBeGreaterThan(beginAt);
 		const insideTx = trace.slice(beginAt, commitAt + 1);
-		expect(insideTx.some((s) => s.startsWith('get:SELECT password_hash FROM users'))).toBe(true);
+		expect(insideTx.some((s) => s.startsWith('all:SELECT password_hash FROM users'))).toBe(true);
 		expect(insideTx.some((s) => s.startsWith('all:SELECT provider, email, created_at FROM identities'))).toBe(true);
 		expect(insideTx.some((s) => s.startsWith('run:DELETE FROM identities'))).toBe(true);
 
@@ -591,7 +583,7 @@ describe('WP-07 security guards', () => {
 		try {
 			db1.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
 			db2.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
-			createTables(db1);
+			await createTables(db1);
 			const auth1 = createAuth(db1, { issuer: 'T', me: () => ({}), newAccount: () => ({}) });
 			const auth2 = createAuth(db2, { issuer: 'T', me: () => ({}), newAccount: () => ({}) });
 			let s = '';
@@ -677,7 +669,7 @@ describe('WP-07 security guards', () => {
 		for (const addressOf of [undefined, () => null, () => '   ']) {
 			const freshDb = new DatabaseSync(':memory:');
 			freshDb.exec('PRAGMA foreign_keys = ON');
-			createTables(freshDb);
+			await createTables(freshDb);
 			const auth = createAuth(freshDb, { issuer: 'Test', me: () => ({}), newAccount: () => ({}), addressOf });
 			const app = new Hono().route('/auth', auth.routes);
 			const { token } = (await (await app.request('/auth/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ana) })).json()) as { token: string };

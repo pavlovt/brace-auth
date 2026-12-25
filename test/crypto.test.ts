@@ -73,25 +73,25 @@ describe('email', () => {
 });
 
 describe('limiter', () => {
-	it('says how long to wait once a key has used up its goes, and forgets after clear', () => {
+	it('says how long to wait once a key has used up its goes, and forgets after clear', async () => {
 		const limiter = createLimiter({ max: 2, windowMs: 60_000 });
-		expect(limiter.hit('a')).toBe(0);
-		expect(limiter.hit('a')).toBe(0);
-		expect(limiter.hit('a')).toBeGreaterThan(0);
-		expect(limiter.hit('b')).toBe(0);
-		limiter.clear('a');
-		expect(limiter.hit('a')).toBe(0);
+		expect(await limiter.hit('a')).toBe(0);
+		expect(await limiter.hit('a')).toBe(0);
+		expect(await limiter.hit('a')).toBeGreaterThan(0);
+		expect(await limiter.hit('b')).toBe(0);
+		await limiter.clear('a');
+		expect(await limiter.hit('a')).toBe(0);
 	});
 
-	it('evicts the least recently hit entries past its capacity while keeping active keys', () => {
+	it('evicts the least recently hit entries past its capacity while keeping active keys', async () => {
 		const limiter = createLimiter({ max: 2, windowMs: 60_000 });
-		limiter.hit('keep');
+		await limiter.hit('keep');
 		for (let i = 0; i < 10_005; i++) {
 			// touch 'keep' periodically so it stays recently used
-			if (i % 5000 === 0) limiter.hit('keep');
-			limiter.hit(`k${i}`);
+			if (i % 5000 === 0) await limiter.hit('keep');
+			await limiter.hit(`k${i}`);
 		}
-		expect(limiter.blocked('keep')).toBeGreaterThan(0);
-		expect(limiter.blocked('k0')).toBe(0);
+		expect(await limiter.blocked('keep')).toBeGreaterThan(0);
+		expect(await limiter.blocked('k0')).toBe(0);
 	});
 });

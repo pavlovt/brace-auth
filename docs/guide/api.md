@@ -1,13 +1,22 @@
 # API
 
-Every export of the package and every route it adds. There are three entry points:
+Every export of the package and every route it adds. There are these entry points:
 
 - `brace-auth` has the parts that need no Hono: passwords, tokens, two-factor, invites, API keys, the tables.
 - `brace-auth/hono` has the routers: `createAuth`, `createPasskeys` and `createOAuth`.
 - `brace-auth/client` has typed calls to the routes: `createClient`, `needsCode` and `AuthError`; see
   [Client and OpenAPI](client.md).
+- `brace-auth/drizzle` has `fromDrizzle(drizzleDatabase)`, which makes a Drizzle database of SQLite, Postgres or
+  MySQL one the library takes; and `brace-auth/drizzle/sqlite`, `brace-auth/drizzle/pg` and
+  `brace-auth/drizzle/mysql` each have `authTables(userColumns?)`, the tables as a Drizzle schema. See
+  [Database](database.md#with-drizzles-migrations).
 
 All are ESM only. The types are exported too; this page names the values.
+
+`db` is a `Database` wherever it appears: a SQLite connection, or a `Db` such as `fromDrizzle` gives. Everything
+that reads or writes it returns a promise. Below, that is every member of what `createAuth` gives back except
+`routes`, `session` and `tokenOf`, and every method of the stores (`createTokens`, `createInvites`, `createTickets`,
+`createTwoFactor`, `createApiKeys`, `databaseLimits`).
 
 ## `brace-auth/hono`
 
@@ -27,7 +36,7 @@ you named. Every option is described in [Hooks](hooks.md).
 | `passwordLogin` | | `true` unless you turn it off |
 | `providers`, `passkeys`, `status` | | Extra keys for `GET /status` |
 | `external(request)` | | A login that happened outside |
-| `links` | | `{ tokens, magic, codes, url, send }`, for reset links, magic links, sign-in codes, and verifying a sign-up or a new email |
+| `links` | | `{ tokens, magic, codes, url, send, compose, onError }`, for reset links, magic links, sign-in codes, and verifying a sign-up or a new email |
 | `addressOf(c)` | | The client's address, for limits |
 | `onEvent(c, event)` | | The audit hook |
 | `session` | | How the token travels: `bearerSession` (the default) or `cookieSession()`; see [Sessions](sessions.md#cookie-sessions) |
@@ -45,6 +54,7 @@ What it gives back:
 | Member | Does |
 | --- | --- |
 | `routes` | The Hono router; mount it with `app.route('/auth', auth.routes)` |
+| `ready` | A promise: settled when the database has every column the library needs, refused with what is missing otherwise |
 | `userForToken(token)` | The user of a session token, or `undefined` |
 | `userOf(c)`, `tokenOf(c)` | The signed-in user of a request and its token, wherever the session keeps it |
 | `session` | The session transport in use; ask `session.refuses?.(c)` in front of your own routes with cookies |
@@ -64,10 +74,11 @@ What it gives back:
 | `impersonate(c, admin, userId, { minutes })` | A short session as another user; see [Admin](admin.md#signing-in-as-a-user) |
 | `removeAccount(userId)` | Deletes an account and everything of it the library keeps |
 
-### Sessions
+### Sessions and emails
 
 | Export | |
 | --- | --- |
+| `defaultMail(mail)` | The `{ subject, text }` of an email as the library words it; see [`links.compose`](hooks.md#linkscomposemail) |
 | `bearerSession` | The default transport: the token in the answer, back in an `Authorization: Bearer` header |
 | `cookieSession(options?)` | The token in an `HttpOnly` cookie, with a check against requests other sites start; see [Sessions](sessions.md#cookie-sessions) |
 
@@ -98,6 +109,7 @@ What it gives back:
 | `createTokens(db)` | Single-use tokens: `issue`, `find`, `consume`, `revoke`; see [Invites and links](invites-and-links.md#tokens-on-their-own) |
 | `lifetimes` | Minutes each kind of token lasts: `reset` 30, `magic` 15, `verify` 1440, `exchange` 2 |
 | `createInvites(db, { days })` | `issue`, `find`, `get`, `list`, `revoke`; see [Invites and links](invites-and-links.md#invites) |
+| `createTickets(db)` | What a login keeps between two steps, in `auth_tickets`: `keep(kind, subjectId, email, minutes, value?)`, `find(kind, value)`, `take(kind, value)`, `revoke(kind, subjectId)` |
 
 ### Two-factor
 
@@ -115,10 +127,12 @@ What it gives back:
 
 | Export | |
 | --- | --- |
-| `createTables(db)` | Makes every table with `IF NOT EXISTS`, and upgrades the ones of an earlier version; see [Database](database.md) |
+| `sqlite(connection)` | The `Db` of a `node:sqlite` or better-sqlite3 connection. The makers call it for you when given a connection |
+| `createTables(db)` | Makes every table with `IF NOT EXISTS`, in the dialect of the database, and upgrades the ones of an earlier version; see [Database](database.md) |
+| `tables`, `tableStatements(dialect)`, `columnType(dialect, kind)` | The tables as data, the `CREATE` statements of a dialect as text, and the type of one kind of column |
 | `upgradeTables(db)`, `missingColumns(db)` | Adds the columns an earlier version lacks, and names them; see [Migrations](database.md#migrations) |
 | `userRealm` | The realm of the `users` tables |
-| `createLimiter({ max, windowMs })` | A limit in memory: `hit(key)` gives seconds to wait or 0, `blocked(key)`, `clear(key)` |
+| `createLimiter({ max, windowMs })` | A limit in memory: `hit(key)` gives seconds to wait or 0, `blocked(key)`, `undo(key)`, `clear(key)` |
 | `memoryLimits`, `databaseLimits(db)` | What `limits` takes: every limit in memory, or in the `auth_limits` table; see [Security](security.md#what-is-limited) |
 | `openApi(options?)` | The routes as a fragment of an OpenAPI 3.1 document; see [Client and OpenAPI](client.md#openapi) |
 

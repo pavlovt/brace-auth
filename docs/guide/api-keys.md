@@ -12,8 +12,8 @@ choose:
 
 ```ts
 app.use('/api/*', async (c, next) => {
-  const found = auth.userForApiKey(c.req.header('x-api-key')) ?? undefined;
-  const user = found?.user ?? auth.userOf(c);
+  const found = await auth.userForApiKey(c.req.header('x-api-key')) ?? undefined;
+  const user = found?.user ?? await auth.userOf(c);
   if (!user) return c.json({ error: 'unauthorized' }, 401);
   c.set('user', user);
   c.set('apiKey', found?.key);
@@ -50,7 +50,7 @@ expire. `hint` is the first characters of the key, such as `bk_3fQx`, so someone
 `auth.apiKeys` is the store, for keys your own code makes, such as ones with a scope:
 
 ```ts
-const { key, record } = auth.apiKeys.issue(user.id, 'reports', { days: 30, data: { scopes: ['read'] } });
+const { key, record } = await auth.apiKeys.issue(user.id, 'reports', { days: 30, data: { scopes: ['read'] } });
 ```
 
 | Member | Does |

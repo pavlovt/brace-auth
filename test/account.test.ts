@@ -44,47 +44,47 @@ const json = async <T = any>(response: Response | Promise<Response>) => (await (
 const tokenIn = (text: string) => /token=([A-Za-z0-9_-]{43})/.exec(text)![1];
 const setUp = async (app: Hono) => (await json<{ token: string; user: User }>(call(app, 'POST', '/auth/setup', ana)));
 
-beforeEach(() => {
+beforeEach(async () => {
 	db = new DatabaseSync(':memory:');
 	db.exec('PRAGMA foreign_keys = ON');
-	createTables(db);
+	await createTables(db);
 	db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
 	events = [];
 	sent = [];
 });
 
 describe('limits in the database', () => {
-	it('counts, blocks and clears like the limit in memory', () => {
+	it('counts, blocks and clears like the limit in memory', async () => {
 		const limiter = databaseLimits(db)('test', { max: 2, windowMs: 60_000 });
-		expect(limiter.blocked('a')).toBe(0);
-		expect(limiter.hit('a')).toBe(0);
-		expect(limiter.hit('a')).toBe(0);
-		expect(limiter.blocked('a')).toBeGreaterThan(0);
-		expect(limiter.hit('a')).toBeGreaterThan(0);
-		expect(limiter.hit('b')).toBe(0);
-		limiter.clear('a');
-		expect(limiter.blocked('a')).toBe(0);
+		expect(await limiter.blocked('a')).toBe(0);
+		expect(await limiter.hit('a')).toBe(0);
+		expect(await limiter.hit('a')).toBe(0);
+		expect(await limiter.blocked('a')).toBeGreaterThan(0);
+		expect(await limiter.hit('a')).toBeGreaterThan(0);
+		expect(await limiter.hit('b')).toBe(0);
+		await limiter.clear('a');
+		expect(await limiter.blocked('a')).toBe(0);
 	});
 
-	it('starts the window again when it has run out, and keeps names apart', () => {
+	it('starts the window again when it has run out, and keeps names apart', async () => {
 		const limits = databaseLimits(db);
 		const short = limits('short', { max: 1, windowMs: 60_000 });
-		short.hit('a');
-		expect(short.hit('a')).toBeGreaterThan(0);
-		expect(limits('other', { max: 1, windowMs: 60_000 }).hit('a')).toBe(0);
-		db.prepare('UPDATE auth_limits SET until = ?').run(Date.now() - 1);
-		expect(short.blocked('a')).toBe(0);
-		expect(short.hit('a')).toBe(0);
+		await short.hit('a');
+		expect(await short.hit('a')).toBeGreaterThan(0);
+		expect(await limits('other', { max: 1, windowMs: 60_000 }).hit('a')).toBe(0);
+		db.prepare('UPDATE auth_limits SET reset_at = ?').run(Date.now() - 1);
+		expect(await short.blocked('a')).toBe(0);
+		expect(await short.hit('a')).toBe(0);
 	});
 
-	it('keeps a row small whatever was sent as the key', () => {
+	it('keeps a row small whatever was sent as the key', async () => {
 		const limiter = databaseLimits(db)('test', { max: 1, windowMs: 60_000 });
 		const long = 'x'.repeat(100_000);
-		limiter.hit(long);
-		expect(limiter.blocked(long)).toBeGreaterThan(0);
-		expect((db.prepare('SELECT max(length(key)) AS n FROM auth_limits').get() as { n: number }).n).toBeLessThan(120);
-		limiter.clear(long);
-		expect(limiter.blocked(long)).toBe(0);
+		await limiter.hit(long);
+		expect(await limiter.blocked(long)).toBeGreaterThan(0);
+		expect((db.prepare('SELECT max(length(id)) AS n FROM auth_limits').get() as { n: number }).n).toBeLessThan(120);
+		await limiter.clear(long);
+		expect(await limiter.blocked(long)).toBe(0);
 	});
 
 	it('locks a login for every process that shares the database', async () => {
@@ -98,7 +98,7 @@ describe('limits in the database', () => {
 });
 
 describe('tables of an earlier version', () => {
-	it('are refused until they are upgraded, and open sessions get an id', () => {
+	it('are refused until they are upgraded, and open sessions get an id', async () => {
 		const old = new DatabaseSync(':memory:');
 		old.exec(`
 			CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL, totp_secret TEXT, totp_enabled_at TEXT, totp_step INTEGER, backup_codes TEXT);
@@ -106,19 +106,20 @@ describe('tables of an earlier version', () => {
 			INSERT INTO users (id, email, password_hash, created_at) VALUES ('u1', 'ana@example.com', '', '2026-01-01T00:00:00.000Z');
 			INSERT INTO sessions VALUES ('h1', 'u1', '2099-01-31T00:00:00.000Z');
 		`);
-		expect(missingColumns(old)).toContain('sessions.id');
-		expect(() => createAuth(old, { issuer: 'x', me: () => ({}), newAccount: () => ({}) })).toThrow(/createTables/);
+		expect(await missingColumns(old)).toContain('sessions.id');
+		// said to whoever awaits `ready`, and to every request
+		await expect(createAuth(old, { issuer: 'x', me: () => ({}), newAccount: () => ({}) }).ready).rejects.toThrow(/createTables/);
 		// an app that makes the tables itself calls only this
-		upgradeTables(old);
-		expect(missingColumns(old)).toEqual([]);
+		await upgradeTables(old);
+		expect(await missingColumns(old)).toEqual([]);
 		const row = old.prepare('SELECT id, created_at FROM sessions').get() as { id: string; created_at: string };
 		expect(row.id).toMatch(/^[0-9a-f]{32}$/);
 		expect(row.created_at).toBe('2099-01-01T00:00:00.000Z');
 		// the tables that came later are made too
 		expect(old.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('api_keys', 'auth_limits')").get()).toEqual({ n: 2 });
 		// the rest of the tables, which this database never had; nothing that is there changes
-		createTables(old);
-		expect(() => createAuth(old, { issuer: 'x', me: () => ({}), newAccount: () => ({}) })).not.toThrow();
+		await createTables(old);
+		await createAuth(old, { issuer: 'x', me: () => ({}), newAccount: () => ({}) }).ready;
 	});
 });
 
@@ -164,13 +165,13 @@ describe('sessions', () => {
 	it('does not end a session of someone else', async () => {
 		const { app, auth } = build();
 		const admin = await setUp(app);
-		const made = auth.createAccount(ben.email, '', { via: 'signup' })!;
-		const theirs = auth.impersonate({ req: { header: () => undefined } } as any, admin.user, made.account.id)!;
-		const id = auth.sessions(made.account.id)[0].id;
+		const made = (await auth.createAccount(ben.email, '', { via: 'signup' }))!;
+		const theirs = (await auth.impersonate({ req: { header: () => undefined } } as any, admin.user, made.account.id))!;
+		const id = (await auth.sessions(made.account.id))[0].id;
 		expect((await call(app, 'DELETE', `/auth/sessions/${id}`, undefined, admin.token)).status).toBe(404);
-		expect(auth.userForToken(theirs.token)?.email).toBe(ben.email);
-		expect(auth.revokeSession(id)).toBe(true);
-		expect(auth.userForToken(theirs.token)).toBeUndefined();
+		expect((await auth.userForToken(theirs.token))?.email).toBe(ben.email);
+		expect(await auth.revokeSession(id)).toBe(true);
+		expect(await auth.userForToken(theirs.token)).toBeUndefined();
 	});
 
 	it('lasts as many days as asked, and starts again on use only when renewing', async () => {
@@ -184,13 +185,13 @@ describe('sessions', () => {
 		const half = new Date(Date.now() + 3 * 86_400_000).toISOString();
 		const earlier = new Date(Date.now() - 3_600_000).toISOString();
 		db.prepare('UPDATE sessions SET expires_at = ?, last_used_at = ?').run(half, earlier);
-		expect(fixed.auth.userForToken(token)).toBeDefined();
+		expect(await fixed.auth.userForToken(token)).toBeDefined();
 		expect(left()).toBeLessThan(3.1);
 		expect((db.prepare('SELECT last_used_at FROM sessions').get() as { last_used_at: string }).last_used_at).not.toBe(earlier);
 
 		const renewing = build({ sessions: { days: 7, renew: true } });
 		db.prepare('UPDATE sessions SET expires_at = ?, last_used_at = ?').run(half, earlier);
-		expect(renewing.auth.userForToken(token)).toBeDefined();
+		expect(await renewing.auth.userForToken(token)).toBeDefined();
 		expect(left()).toBeGreaterThan(6.9);
 	});
 });
@@ -221,14 +222,16 @@ describe('the authenticator secret', () => {
 		const { stored } = await turnOn(plain.app, token);
 		expect(stored.startsWith('enc:')).toBe(false);
 
-		build({ encryptionKey: key });
+		await build({ encryptionKey: key }).auth.ready;
 		const after = (db.prepare('SELECT totp_secret FROM users').get() as { totp_secret: string }).totp_secret;
 		expect(after.startsWith('enc:')).toBe(true);
 		expect(secretBox(key, 'brace-auth/totp/users').open(after)!.toString('base64')).toBe(stored);
 
 		// another key, or none, is said at the start, not by refusing every code later
-		expect(() => build({ encryptionKey: 'another secret of 32 characters....' })).toThrow(/another key/);
-		expect(() => build()).toThrow(/none was given/);
+		await expect(build({ encryptionKey: 'another secret of 32 characters....' }).auth.ready).rejects.toThrow(/another key/);
+		const without = build();
+		await expect(without.auth.ready).rejects.toThrow(/none was given/);
+		expect((await call(without.app, 'GET', '/auth/status')).status).toBe(500);
 		void token;
 		expect(() => build({ encryptionKey: 'short' })).toThrow(/32/);
 	});
@@ -246,10 +249,10 @@ describe('the password check', () => {
 		expect((await call(app, 'POST', '/auth/password-reset/confirm', { token: tokenIn(sent[0].text), password: 'ana once more' })).status).toBe(400);
 		// the link is still good after a refused password
 		const { auth } = build();
-		const { key: apiKey } = auth.apiKeys.issue(auth.accountByEmail(ana.email)!.id, 'old');
+		const { key: apiKey } = await auth.apiKeys.issue((await auth.accountByEmail(ana.email))!.id, 'old');
 		expect((await call(app, 'POST', '/auth/password-reset/confirm', { token: tokenIn(sent[0].text), password: 'something else' })).status).toBe(200);
 		// a reset is a recovery: a key made by whoever had the account does not outlive it
-		expect(auth.userForApiKey(apiKey)).toBeUndefined();
+		expect(await auth.userForApiKey(apiKey)).toBeUndefined();
 	});
 
 	it('asks Have I Been Pwned with the first five characters of the hash only, and allows when it cannot', async () => {
@@ -296,7 +299,7 @@ describe('the account page', () => {
 		expect(sent).toHaveLength(1);
 		expect(sent[0].to).toBe('new@example.com');
 		expect(sent[0].text).toContain('https://app.test/email?token=');
-		expect(auth.accountById(user.id)?.email).toBe(ana.email);
+		expect((await auth.accountById(user.id))?.email).toBe(ana.email);
 
 		// a link of another kind is not taken
 		await call(app, 'POST', '/auth/password-reset', { email: ana.email });
@@ -317,7 +320,7 @@ describe('the account page', () => {
 		const { app, auth } = build();
 		const { token } = await setUp(app);
 		expect((await call(app, 'POST', '/auth/email', { email: ben.email, password: ana.password }, token)).status).toBe(202);
-		auth.createAccount(ben.email, '', { via: 'signup' });
+		await auth.createAccount(ben.email, '', { via: 'signup' });
 		// taken between the request and the link
 		expect((await call(app, 'POST', '/auth/email/confirm', { token: tokenIn(sent[0].text) })).status).toBe(409);
 		const before = sent.length;
@@ -335,12 +338,12 @@ describe('the account page', () => {
 		expect((await call(app, 'POST', '/auth/account/delete', { password: 'wrong wrong' }, token)).status).toBe(401);
 		expect((await call(app, 'POST', '/auth/account/delete', { password: ana.password }, token)).status).toBe(403);
 		allowed = true;
-		auth.apiKeys.issue(user.id, 'ci');
+		await auth.apiKeys.issue(user.id, 'ci');
 		expect((await call(app, 'POST', '/auth/account/delete', { password: ana.password }, token)).status).toBe(204);
-		expect(auth.accountById(user.id)).toBeUndefined();
+		expect(await auth.accountById(user.id)).toBeUndefined();
 		expect((await call(app, 'GET', '/auth/me', undefined, token)).status).toBe(401);
 		for (const table of ['sessions', 'api_keys', 'users']) expect((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(0);
-		expect(auth.removeAccount(user.id)).toBe(false);
+		expect(await auth.removeAccount(user.id)).toBe(false);
 	});
 });
 
@@ -360,7 +363,7 @@ describe('signing up', () => {
 		expect((await call(app, 'POST', '/auth/signup', { email: ben.email, password: 'short' })).status).toBe(400);
 		const asked = await call(app, 'POST', '/auth/signup', ben);
 		expect(asked.status).toBe(202);
-		expect(auth.accountByEmail(ben.email)).toBeUndefined();
+		expect(await auth.accountByEmail(ben.email)).toBeUndefined();
 		expect(sent[0]).toMatchObject({ to: ben.email, subject: 'Confirm your email address' });
 		expect(sent[0].text).toContain('https://app.test/verify?token=');
 		expect((await call(app, 'POST', '/auth/login', ben)).status).toBe(401);
@@ -368,7 +371,7 @@ describe('signing up', () => {
 		// the link alone makes nothing: the password is asked again
 		expect((await call(app, 'POST', '/auth/signup/confirm', { token: tokenIn(sent[0].text) })).status).toBe(401);
 		expect((await call(app, 'POST', '/auth/signup/confirm', { token: tokenIn(sent[0].text), password: 'not the one' })).status).toBe(401);
-		expect(auth.accountByEmail(ben.email)).toBeUndefined();
+		expect(await auth.accountByEmail(ben.email)).toBeUndefined();
 		const made = await call(app, 'POST', '/auth/signup/confirm', { token: tokenIn(sent[0].text), password: ben.password });
 		expect(made.status).toBe(201);
 		const body = (await made.json()) as { token: string; user: User };
@@ -393,7 +396,7 @@ describe('signing up', () => {
 		await setUp(app);
 		expect((await call(app, 'POST', '/auth/signup', { ...ben, nickname: 'buy now' })).status).toBe(202);
 		expect(sent).toHaveLength(0);
-		expect(auth.accountByEmail(ben.email)).toBeUndefined();
+		expect(await auth.accountByEmail(ben.email)).toBeUndefined();
 		for (let i = 0; i < 4; i++) expect((await call(app, 'POST', '/auth/signup', ben)).status).toBe(202);
 		expect((await call(app, 'POST', '/auth/signup', ben)).status).toBe(429);
 	});
@@ -501,29 +504,29 @@ describe('API keys', () => {
 		expect(list).toEqual([expect.objectContaining({ id: body.id, name: 'ci', hint: body.hint })]);
 		expect(list[0]).not.toHaveProperty('key');
 
-		expect(auth.userForApiKey(body.key)).toMatchObject({ user: { id: user.id }, key: { name: 'ci' } });
-		expect(auth.apiKeys.list(user.id)[0].lastUsedAt).toBeTruthy();
-		expect(auth.userForApiKey('bk_nope')).toBeUndefined();
-		expect(auth.userForApiKey(undefined)).toBeUndefined();
+		expect(await auth.userForApiKey(body.key)).toMatchObject({ user: { id: user.id }, key: { name: 'ci' } });
+		expect((await auth.apiKeys.list(user.id))[0].lastUsedAt).toBeTruthy();
+		expect(await auth.userForApiKey('bk_nope')).toBeUndefined();
+		expect(await auth.userForApiKey(undefined)).toBeUndefined();
 		// a key is not a session
 		expect((await call(app, 'GET', '/auth/me', undefined, body.key)).status).toBe(401);
 
 		expect((await call(app, 'DELETE', `/auth/api-keys/${body.id}`, undefined, token)).status).toBe(204);
 		expect((await call(app, 'DELETE', `/auth/api-keys/${body.id}`, undefined, token)).status).toBe(404);
-		expect(auth.userForApiKey(body.key)).toBeUndefined();
+		expect(await auth.userForApiKey(body.key)).toBeUndefined();
 	});
 
 	it('stops working when it expires or its user is banned, and carries the app\'s data', async () => {
 		const { app, auth } = build();
 		const { user } = await setUp(app);
-		const { key, record } = auth.apiKeys.issue(user.id, 'reports', { days: 1, data: { scopes: ['read'] } });
-		expect(auth.userForApiKey(key)?.key.data).toEqual({ scopes: ['read'] });
-		auth.ban(user.id);
-		expect(auth.userForApiKey(key)).toBeUndefined();
-		auth.unban(user.id);
-		expect(auth.userForApiKey(key)).toBeDefined();
+		const { key, record } = await auth.apiKeys.issue(user.id, 'reports', { days: 1, data: { scopes: ['read'] } });
+		expect((await auth.userForApiKey(key))?.key.data).toEqual({ scopes: ['read'] });
+		await auth.ban(user.id);
+		expect(await auth.userForApiKey(key)).toBeUndefined();
+		await auth.unban(user.id);
+		expect(await auth.userForApiKey(key)).toBeDefined();
 		db.prepare('UPDATE api_keys SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), record.id);
-		expect(auth.userForApiKey(key)).toBeUndefined();
+		expect(await auth.userForApiKey(key)).toBeUndefined();
 	});
 });
 
@@ -532,18 +535,18 @@ describe('what an admin does', () => {
 		const { app, auth } = build({ signUp: true }, { mail: false });
 		await setUp(app);
 		const member = await json<{ token: string; user: User }>(call(app, 'POST', '/auth/signup', ben));
-		expect(auth.banned(member.user.id)).toBeNull();
-		expect(auth.ban(member.user.id, 'spam')).toBe(true);
-		expect(auth.ban('nobody')).toBe(false);
-		expect(auth.banned(member.user.id)).toMatchObject({ reason: 'spam' });
+		expect(await auth.banned(member.user.id)).toBeNull();
+		expect(await auth.ban(member.user.id, 'spam')).toBe(true);
+		expect(await auth.ban('nobody')).toBe(false);
+		expect(await auth.banned(member.user.id)).toMatchObject({ reason: 'spam' });
 		expect((await call(app, 'GET', '/auth/me', undefined, member.token)).status).toBe(401);
 		const refused = await call(app, 'POST', '/auth/login', ben);
 		expect(refused.status).toBe(403);
 		expect(await refused.json()).toEqual({ error: 'banned' });
 		// a wrong password still says nothing about the ban
 		expect((await call(app, 'POST', '/auth/login', { ...ben, password: 'wrong wrong' })).status).toBe(401);
-		expect(auth.signIn({ json: (body: unknown, status = 200) => Response.json(body, { status }), req: { header: () => undefined } } as any, member.user, 'test').status).toBe(403);
-		expect(auth.unban(member.user.id)).toBe(true);
+		expect((await auth.signIn({ json: (body: unknown, status = 200) => Response.json(body, { status }), req: { header: () => undefined } } as any, member.user, 'test')).status).toBe(403);
+		expect(await auth.unban(member.user.id)).toBe(true);
 		expect((await call(app, 'POST', '/auth/login', ben)).status).toBe(200);
 	});
 
@@ -552,8 +555,8 @@ describe('what an admin does', () => {
 		const admin = await setUp(app);
 		const member = await json<{ token: string; user: User }>(call(app, 'POST', '/auth/signup', ben));
 		const fake = { req: { header: () => undefined } } as any;
-		const as = auth.impersonate(fake, admin.user, member.user.id, { minutes: 5 })!;
-		expect(auth.impersonate(fake, admin.user, 'nobody')).toBeNull();
+		const as = (await auth.impersonate(fake, admin.user, member.user.id, { minutes: 5 }))!;
+		expect(await auth.impersonate(fake, admin.user, 'nobody')).toBeNull();
 		expect(Date.parse(as.expiresAt) - Date.now()).toBeLessThan(5 * 60_000 + 1000);
 		const me = await json(call(app, 'GET', '/auth/me', undefined, as.token));
 		expect(me).toMatchObject({ user: { email: ben.email }, impersonatedBy: admin.user.id });
@@ -572,8 +575,8 @@ describe('what an admin does', () => {
 		}
 
 		// nor end the user's sessions, take their keys or start their two-factor setup
-		const theirKey = auth.apiKeys.issue(member.user.id, 'theirs').record;
-		const theirSession = auth.sessions(member.user.id).find((s) => !s.impersonatedBy)!;
+		const theirKey = (await auth.apiKeys.issue(member.user.id, 'theirs')).record;
+		const theirSession = (await auth.sessions(member.user.id)).find((s) => !s.impersonatedBy)!;
 		for (const [method, path] of [
 			['DELETE', '/auth/sessions'],
 			['DELETE', `/auth/sessions/${theirSession.id}`],
@@ -587,27 +590,27 @@ describe('what an admin does', () => {
 
 		// using it does not make it last longer
 		db.prepare('UPDATE sessions SET last_used_at = ? WHERE impersonated_by IS NOT NULL').run(new Date(Date.now() - 3_600_000).toISOString());
-		expect(auth.userForToken(as.token)).toBeDefined();
-		expect(auth.sessionOf({ req: { header: (name: string) => (name === 'authorization' ? `Bearer ${as.token}` : undefined) } } as any)?.expiresAt).toBe(
+		expect(await auth.userForToken(as.token)).toBeDefined();
+		expect((await auth.sessionOf({ req: { header: (name: string) => (name === 'authorization' ? `Bearer ${as.token}` : undefined) } } as any))?.expiresAt).toBe(
 			(db.prepare('SELECT expires_at FROM sessions WHERE impersonated_by IS NOT NULL').get() as { expires_at: string }).expires_at,
 		);
-		expect(Date.parse(auth.sessions(member.user.id).find((s) => s.impersonatedBy)!.expiresAt) - Date.now()).toBeLessThan(5 * 60_000 + 1000);
+		expect(Date.parse((await auth.sessions(member.user.id)).find((s) => s.impersonatedBy)!.expiresAt) - Date.now()).toBeLessThan(5 * 60_000 + 1000);
 		// it may end itself
-		const own = auth.sessions(member.user.id).find((s) => s.impersonatedBy)!;
+		const own = (await auth.sessions(member.user.id)).find((s) => s.impersonatedBy)!;
 		expect((await call(app, 'DELETE', `/auth/sessions/${own.id}`, undefined, as.token)).status).toBe(204);
 
 		// an admin who is banned or removed loses the sessions they began as others
-		const second = auth.impersonate(fake, admin.user, member.user.id)!;
-		auth.ban(admin.user.id);
-		expect(auth.userForToken(second.token)).toBeUndefined();
-		auth.unban(admin.user.id);
-		const third = auth.impersonate(fake, admin.user, member.user.id)!;
-		auth.removeAccount(admin.user.id);
-		expect(auth.userForToken(third.token)).toBeUndefined();
-		expect(auth.userForToken(member.token)).toBeDefined();
+		const second = (await auth.impersonate(fake, admin.user, member.user.id))!;
+		await auth.ban(admin.user.id);
+		expect(await auth.userForToken(second.token)).toBeUndefined();
+		await auth.unban(admin.user.id);
+		const third = (await auth.impersonate(fake, admin.user, member.user.id))!;
+		await auth.removeAccount(admin.user.id);
+		expect(await auth.userForToken(third.token)).toBeUndefined();
+		expect(await auth.userForToken(member.token)).toBeDefined();
 
-		auth.ban(member.user.id);
-		expect(auth.impersonate(fake, admin.user, member.user.id)).toBeNull();
+		await auth.ban(member.user.id);
+		expect(await auth.impersonate(fake, admin.user, member.user.id)).toBeNull();
 	});
 
 	it('does not let an admin signed in as a user link a provider to the account', async () => {
@@ -623,7 +626,7 @@ describe('what an admin does', () => {
 		app.route('/auth', oauth.routes);
 		const admin = await setUp(app);
 		const member = await json<{ token: string; user: User }>(call(app, 'POST', '/auth/signup', ben));
-		const as = auth.impersonate({ req: { header: () => undefined } } as any, admin.user, member.user.id)!;
+		const as = (await auth.impersonate({ req: { header: () => undefined } } as any, admin.user, member.user.id))!;
 		const refused = await call(app, 'POST', '/auth/oauth/google/start', { link: true }, as.token);
 		expect(refused.status).toBe(403);
 		expect(await refused.json()).toEqual({ error: 'impersonating' });
@@ -633,24 +636,24 @@ describe('what an admin does', () => {
 	it('does not sign a banned account in through a reset invite', async () => {
 		const { app, auth } = build();
 		const { user } = await setUp(app);
-		auth.ban(user.id);
-		const { token } = createInvites(db).issue(ana.email, {}, { userId: user.id });
+		await auth.ban(user.id);
+		const { token } = await createInvites(db).issue(ana.email, {}, { userId: user.id });
 		const refused = await call(app, 'POST', `/auth/invite/${token}`, { password: 'a new password' });
 		expect(refused.status).toBe(403);
 		expect(await refused.json()).toEqual({ error: 'banned' });
-		expect(auth.sessions(user.id)).toHaveLength(0);
+		expect(await auth.sessions(user.id)).toHaveLength(0);
 	});
 
 	it('removes an account inside a transaction of the app', async () => {
 		const { app, auth } = build();
 		const { user } = await setUp(app);
 		db.exec('BEGIN');
-		expect(auth.removeAccount(user.id)).toBe(true);
+		expect(await auth.removeAccount(user.id)).toBe(true);
 		db.exec('ROLLBACK');
-		expect(auth.accountById(user.id)).toBeDefined();
+		expect(await auth.accountById(user.id)).toBeDefined();
 		db.exec('BEGIN');
-		auth.removeAccount(user.id);
+		await auth.removeAccount(user.id);
 		db.exec('COMMIT');
-		expect(auth.accountById(user.id)).toBeUndefined();
+		expect(await auth.accountById(user.id)).toBeUndefined();
 	});
 });

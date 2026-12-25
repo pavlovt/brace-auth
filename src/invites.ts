@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { hashToken } from './crypto.ts';
-import type { Db } from './db.ts';
+import { open, type Database } from './db.ts';
 
 /** What the app asked the invite to carry in `data`, such as a role, is opaque to the library. */
 export type Invite = {
@@ -30,7 +30,8 @@ const toInvite = (row: Row): Invite => ({
  * Single-use links that make an account, or reset a password. Only the hash of a token is stored, and a new
  * invite or reset link replaces any earlier one for the same email.
  */
-export function createInvites(db: Db, { days = 7 }: { days?: number } = {}) {
+export function createInvites(database: Database, { days = 7 }: { days?: number } = {}) {
+	const db = open(database);
 	const deleteExpired = db.prepare('DELETE FROM invites WHERE expires_at <= ?');
 	const byToken = db.prepare('SELECT * FROM invites WHERE token_hash = ? AND expires_at > ?');
 	const byId = db.prepare('SELECT * FROM invites WHERE id = ?');
@@ -41,7 +42,7 @@ export function createInvites(db: Db, { days = 7 }: { days?: number } = {}) {
 
 	return {
 		/** A new invite. The token is returned this once, to be sent to the person. */
-		issue(email: string, data: Record<string, unknown>, { userId = null, createdBy = null }: { userId?: string | null; createdBy?: string | null } = {}) {
+		async issue(email: string, data: Record<string, unknown>, { userId = null, createdBy = null }: { userId?: string | null; createdBy?: string | null } = {}) {
 			const token = randomBytes(32).toString('base64url');
 			const now = Date.now();
 			const row: Row = {
@@ -53,27 +54,27 @@ export function createInvites(db: Db, { days = 7 }: { days?: number } = {}) {
 				created_at: new Date(now).toISOString(),
 				data: JSON.stringify(data),
 			};
-			deleteFor.run(email);
-			insert.run(row.id, hashToken(token), row.email, row.user_id, row.created_by, row.expires_at, row.created_at, row.data);
+			await deleteFor.run(email);
+			await insert.run(row.id, hashToken(token), row.email, row.user_id, row.created_by, row.expires_at, row.created_at, row.data);
 			return { invite: toInvite(row), token };
 		},
 		/** The invite a token belongs to, unless it has expired. */
-		find(token: string): Invite | undefined {
-			const row = byToken.get(hashToken(token), new Date().toISOString()) as Row | undefined;
+		async find(token: string): Promise<Invite | undefined> {
+			const row = (await byToken.get(hashToken(token), new Date().toISOString())) as Row | undefined;
 			return row && toInvite(row);
 		},
-		get(id: string): Invite | undefined {
-			const row = byId.get(id) as Row | undefined;
+		async get(id: string): Promise<Invite | undefined> {
+			const row = (await byId.get(id)) as Row | undefined;
 			return row && toInvite(row);
 		},
 		/** The open invites, newest first; the expired ones are dropped. */
-		list(): Invite[] {
-			deleteExpired.run(new Date().toISOString());
-			return (all.all() as Row[]).map(toInvite);
+		async list(): Promise<Invite[]> {
+			await deleteExpired.run(new Date().toISOString());
+			return ((await all.all()) as Row[]).map(toInvite);
 		},
 		/** Takes an invite back. False when there is none with that id. */
-		revoke: (id: string) => remove.run(id).changes > 0,
+		revoke: async (id: string) => (await remove.run(id)).changes > 0,
 		/** Uses an invite up. */
-		use: (id: string) => void remove.run(id),
+		use: async (id: string) => (await remove.run(id)).changes > 0,
 	};
 }

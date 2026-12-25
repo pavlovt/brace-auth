@@ -6,10 +6,9 @@ import { Hono, type Context } from 'hono';
 import type { createAuth } from './auth.ts';
 import { hashToken } from './crypto.ts';
 import { bearerSession } from './session.ts';
-import { userRealm, type Db } from './db.ts';
+import { open, userRealm, type Database } from './db.ts';
 import type { Account, AuthEvent } from './events.ts';
 import { labelOf, libraryClient, type Identity, type OAuthClient, type Provider } from './providers.ts';
-import { inTransaction } from './tx.ts';
 
 /** A flow that was started and not yet answered, as kept in `auth_flows`. */
 export type FlowRow = { provider: string; audience: string; code_verifier: string; nonce: string; binding_hash: string; owner_id: string | null; return_to: string | null };
@@ -20,7 +19,7 @@ export type FlowRow = { provider: string; audience: string; code_verifier: strin
  * began it by a value the app keeps in a cookie, so a link someone else started can't sign you in as them.
  */
 export function createOAuth<U extends Account>(
-	db: Db,
+	database: Database,
 	{
 		auth,
 		providers,
@@ -45,6 +44,7 @@ export function createOAuth<U extends Account>(
 		onError?: (message: string, error: unknown) => void;
 	},
 ) {
+	const db = open(database);
 	const routes = new Hono();
 	const realm = userRealm.event.realm;
 	const session = auth.session ?? bearerSession;
@@ -59,10 +59,18 @@ export function createOAuth<U extends Account>(
 	const insertFlow = db.prepare(
 		'INSERT INTO auth_flows (state_hash, provider, audience, code_verifier, nonce, binding_hash, owner_id, return_to, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
 	);
-	const useFlow = db.prepare('DELETE FROM auth_flows WHERE state_hash = ? AND expires_at > ? RETURNING provider, audience, code_verifier, nonce, binding_hash, owner_id, return_to');
+	const findFlow = db.prepare('SELECT provider, audience, code_verifier, nonce, binding_hash, owner_id, return_to FROM auth_flows WHERE state_hash = ? AND expires_at > ?');
+	const useFlow = db.prepare('DELETE FROM auth_flows WHERE state_hash = ? AND expires_at > ?');
 	const pruneFlows = db.prepare('DELETE FROM auth_flows WHERE expires_at <= ?');
 	const identityOf = db.prepare('SELECT owner_id FROM identities WHERE provider = ? AND subject = ? AND owner = ?');
-	const addIdentity = db.prepare('INSERT OR REPLACE INTO identities (provider, subject, owner, owner_id, email, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+	const dropIdentity = db.prepare('DELETE FROM identities WHERE provider = ? AND subject = ? AND owner = ?');
+	const insertIdentity = db.prepare('INSERT INTO identities (provider, subject, owner, owner_id, email, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+	/** Ties a provider's identity to an account, in place of whichever account it was tied to. */
+	const addIdentity = (provider: string, subject: string, owner: string, ownerId: string, email: string | null) =>
+		db.transaction(async () => {
+			await dropIdentity.run(provider, subject, owner);
+			await insertIdentity.run(provider, subject, owner, ownerId, email, new Date().toISOString());
+		});
 	const identitiesOf = db.prepare(`SELECT provider, email, created_at FROM identities WHERE owner = '${userRealm.subject}' AND owner_id = ? ORDER BY provider`);
 	const removeIdentity = db.prepare(`DELETE FROM identities WHERE provider = ? AND owner = '${userRealm.subject}' AND owner_id = ?`);
 	const passwordHashOf = db.prepare(`SELECT password_hash FROM ${userRealm.accounts} WHERE id = ?`);
@@ -81,18 +89,24 @@ export function createOAuth<U extends Account>(
 			};
 			const binding = randomBytes(24).toString('base64url');
 			const now = Date.now();
-			pruneFlows.run(new Date(now).toISOString());
-			insertFlow.run(hashToken(flow.state), name, audience, flow.verifier, flow.nonce, hashToken(binding), owner, returnTo, new Date(now + 600_000).toISOString());
+			await pruneFlows.run(new Date(now).toISOString());
+			await insertFlow.run(hashToken(flow.state), name, audience, flow.verifier, flow.nonce, hashToken(binding), owner, returnTo, new Date(now + 600_000).toISOString());
 			const challenge = createHash('sha256').update(flow.verifier).digest('base64url');
 			return { url: await client.authorizationUrl(providers[name], { ...flow, redirectUri, challenge }), binding };
 		},
 		/** Uses a flow up, by the `state` the provider sent back; undefined when it is unknown, used or expired. */
-		take: (state: string) => useFlow.get(hashToken(state), new Date().toISOString()) as FlowRow | undefined,
+		async take(state: string): Promise<FlowRow | undefined> {
+			const hash = hashToken(state);
+			const now = new Date().toISOString();
+			const flow = (await findFlow.get(hash, now)) as FlowRow | undefined;
+			// of two that read it at once, only the one whose delete took the row has it
+			return flow && (await useFlow.run(hash, now)).changes > 0 ? flow : undefined;
+		},
 	};
 
-	const sessionOf = (c: Context) => {
+	const sessionOf = async (c: Context) => {
 		const token = session.read(c);
-		return token ? auth.userForToken(token) : undefined;
+		return token ? await auth.userForToken(token) : undefined;
 	};
 
 	routes.post('/oauth/:provider/start', async (c) => {
@@ -102,10 +116,10 @@ export function createOAuth<U extends Account>(
 		const body: any = await c.req.json().catch(() => null);
 		let owner: string | null = null;
 		if (body?.link === true) {
-			const user = sessionOf(c);
+			const user = await sessionOf(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
 			// a linked provider is a way in that stays: not for an admin who is signed in as the user
-			if (auth.sessionOf?.(c)?.impersonatedBy) return c.json({ error: 'impersonating' }, 403);
+			if ((await auth.sessionOf?.(c))?.impersonatedBy) return c.json({ error: 'impersonating' }, 403);
 			owner = user.id;
 		}
 		try {
@@ -139,7 +153,7 @@ export function createOAuth<U extends Account>(
 		}
 		const state = callbackUrl.searchParams.get('state') ?? '';
 		// used up here, so an answer works once, whatever happens next
-		const flow = flows.take(state);
+		const flow = await flows.take(state);
 		const binding = typeof body?.binding === 'string' ? body.binding : '';
 		if (!flow || flow.audience !== userRealm.subject || flow.provider !== name || flow.binding_hash !== hashToken(binding)) return c.json({ error: 'oauth_failed' }, 400);
 		let who: Identity;
@@ -152,24 +166,22 @@ export function createOAuth<U extends Account>(
 
 		// linking to the account that began the flow
 		if (flow.owner_id) {
-			const owner = auth.accountById(flow.owner_id);
-			const taken = identityOf.get(name, who.subject, userRealm.subject) as { owner_id: string } | undefined;
+			const owner = await auth.accountById(flow.owner_id);
+			const taken = (await identityOf.get(name, who.subject, userRealm.subject)) as { owner_id: string } | undefined;
 			if (!owner || (taken && taken.owner_id !== owner.id)) return c.json({ error: 'oauth_failed' }, 400);
-			addIdentity.run(name, who.subject, userRealm.subject, owner.id, who.email, new Date().toISOString());
+			await addIdentity(name, who.subject, userRealm.subject, owner.id, who.email ?? null);
 			onEvent?.(c, { action: 'auth.identity_linked', actor: owner.email, realm, subjectId: owner.id, details: { provider: name } });
 			return c.json({ linked: true });
 		}
 
 		// by the provider's own id first; by email only when the provider vouches for it
-		let user = (() => {
-			const known = identityOf.get(name, who.subject, userRealm.subject) as { owner_id: string } | undefined;
-			return known ? auth.accountById(known.owner_id) : undefined;
-		})();
+		const known = (await identityOf.get(name, who.subject, userRealm.subject)) as { owner_id: string } | undefined;
+		let user = known ? await auth.accountById(known.owner_id) : undefined;
 		// Microsoft's email claim is whatever the account says, so it is proof only for a tenant you control
 		const vouched = !!who.email && (who.emailVerified || (provider.type === 'microsoft' && !!provider.trustEmail));
-		if (!user && who.email && vouched) user = auth.accountByEmail(who.email);
+		if (!user && who.email && vouched) user = await auth.accountByEmail(who.email);
 		if (!user) {
-			const made = who.email && vouched ? auth.createAccount(who.email, '', { via: 'provider', provider: name }) : null;
+			const made = who.email && vouched ? await auth.createAccount(who.email, '', { via: 'provider', provider: name }) : null;
 			if (!made) {
 				onEvent?.(c, { action: 'auth.login_failed', actor: who.email ?? name, details: { provider: name, reason: 'no_account' }, always: true });
 				return c.json({ error: 'no_account' }, 403);
@@ -177,35 +189,35 @@ export function createOAuth<U extends Account>(
 			user = made.account;
 			onEvent?.(c, { action: 'user.join', actor: user.email, realm, subjectId: user.id, details: { ...made.values, provider: name } });
 		}
-		addIdentity.run(name, who.subject, userRealm.subject, user.id, who.email, new Date().toISOString());
+		await addIdentity(name, who.subject, userRealm.subject, user.id, who.email ?? null);
 		return auth.signIn(c, user, name);
 	});
 
 	// the account page: which providers this user has linked
-	routes.get('/identities', (c) => {
-		const user = sessionOf(c);
+	routes.get('/identities', async (c) => {
+		const user = await sessionOf(c);
 		if (!user) return c.json({ error: 'unauthorized' }, 401);
-		return c.json(identitiesOf.all(user.id));
+		return c.json(await identitiesOf.all(user.id));
 	});
 	routes.delete('/identities/:provider', async (c) => {
-		const user = sessionOf(c);
+		const user = await sessionOf(c);
 		if (!user) return c.json({ error: 'unauthorized' }, 401);
 		const body: any = await c.req.json().catch(() => null);
 		const denied = await auth.confirm(c, user, body?.password);
 		if (denied) return denied;
 		const provider = c.req.param('provider');
 		const token = session.read(c) ?? '';
-		const result = inTransaction(db, () => {
-			const current = sessionOf(c);
+		const result = await db.transaction(async () => {
+			const current = await sessionOf(c);
 			if (!current || current.id !== user.id) return { error: 'unauthorized' as const, status: 401 as const };
 			// a user made by a provider has no password: the last provider is the only way in
-			const hash = passwordHashOf.get(current.id) as { password_hash: string } | undefined;
+			const hash = (await passwordHashOf.get(current.id)) as { password_hash: string } | undefined;
 			if (!hash) return { error: 'unauthorized' as const, status: 401 as const };
-			if (!hash.password_hash && identitiesOf.all(current.id).length <= 1) return { error: 'last_sign_in' as const, status: 409 as const };
-			const unlinked = removeIdentity.run(provider, current.id).changes > 0;
+			if (!hash.password_hash && (await identitiesOf.all(current.id)).length <= 1) return { error: 'last_sign_in' as const, status: 409 as const };
+			const unlinked = (await removeIdentity.run(provider, current.id)).changes > 0;
 			if (unlinked) {
-				if (auth.revokeOtherSessions) auth.revokeOtherSessions(current.id, token);
-				else deleteOtherSessions.run(current.id, hashToken(token));
+				if (auth.revokeOtherSessions) await auth.revokeOtherSessions(current.id, token);
+				else await deleteOtherSessions.run(current.id, hashToken(token));
 			}
 			return { unlinked, current };
 		});

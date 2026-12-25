@@ -4,8 +4,9 @@ This page installs brace-auth, mounts it in a Hono app, and signs in for the fir
 
 ## Requirements
 
-- Node 22 or later with `node:sqlite`, or Node 20 or later with better-sqlite3. brace-auth itself never imports
-  either, so it runs where your connection does.
+- A database: SQLite, Postgres or MySQL. For SQLite, Node 22 or later with `node:sqlite`, or Node 20 or later with
+  better-sqlite3; brace-auth itself never imports either, so it runs where your connection does. Postgres and
+  MySQL go through [Drizzle](database.md#the-connection). This page uses SQLite.
 - An ES module project (`"type": "module"`).
 - `hono` 4.12 or later, including 5.
 
@@ -15,11 +16,12 @@ This page installs brace-auth, mounts it in a Hono app, and signs in for the fir
 npm install brace-auth hono
 ```
 
-Two packages are optional, and are loaded only when you use the feature:
+Three packages are optional, and are loaded only when you use the feature:
 
 ```sh
 npm install @simplewebauthn/server   # passkeys
 npm install oauth4webapi             # sign-in with providers
+npm install drizzle-orm              # Postgres, MySQL, or a Drizzle schema of the tables
 ```
 
 ## A first server
@@ -32,7 +34,7 @@ import { createAuth } from 'brace-auth/hono';
 
 const db = new DatabaseSync(process.env.DB_PATH ?? 'app.db');
 db.exec('PRAGMA foreign_keys = ON');
-createTables(db);
+await createTables(db);
 
 const auth = createAuth(db, {
   issuer: 'My App',
@@ -44,8 +46,8 @@ const app = new Hono();
 app.route('/auth', auth.routes);
 
 // your own routes check the session the same way
-app.get('/private', (c) => {
-  const user = auth.userForToken(bearer(c.req.header('authorization')) ?? '');
+app.get('/private', async (c) => {
+  const user = await auth.userForToken(bearer(c.req.header('authorization')) ?? '');
   return user ? c.json({ hello: user.email }) : c.json({ error: 'unauthorized' }, 401);
 });
 
@@ -54,7 +56,8 @@ export default app;
 
 `createTables` makes the tables if they are not there, and `PRAGMA foreign_keys = ON` makes deleting an account
 delete its sessions and passkeys too. `createAuth` returns the Hono `routes` to mount, and the functions your own
-code uses, such as `userForToken`.
+code uses, such as `userForToken`. Whatever reads or writes the database returns a promise, on every database, so
+those calls are awaited.
 
 The three options here are the required ones:
 

@@ -15,6 +15,12 @@
       "brace-auth": [
         "./src/index.ts"
       ],
+      "brace-auth/drizzle": [
+        "./src/drizzle.ts"
+      ],
+      "brace-auth/drizzle/*": [
+        "./src/drizzle/*.ts"
+      ],
       "brace-auth/client": [
         "./src/client.ts"
       ],

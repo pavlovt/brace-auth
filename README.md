@@ -1,6 +1,6 @@
 # brace-auth
 
-Sign-in for [Hono](https://hono.dev) apps on SQLite: passwords, sign-up, two-factor login, invites, password reset,
+Sign-in for [Hono](https://hono.dev) apps on SQLite, Postgres or MySQL: passwords, sign-up, two-factor login, invites, password reset,
 magic links, passkeys, sign-in with providers and API keys. Your app keeps its roles, permissions and mail; the library keeps the
 accounts, sessions and the checks.
 
@@ -16,17 +16,18 @@ Extracted from [brace-cms](https://github.com/pavlovt/brace-cms), whose admin si
 - **A typed client** (`brace-auth/client`) and an OpenAPI fragment of the routes.
 - **Passkeys** as a second factor or on their own (WebAuthn, through `@simplewebauthn/server`).
 - **Providers** (Google, Microsoft, GitHub, Apple, any OIDC) with PKCE and a nonce, through `oauth4webapi`.
-- **Any SQLite**: `node:sqlite` or better-sqlite3, through a three-method interface.
+- **SQLite, Postgres or MySQL**: a `node:sqlite` or better-sqlite3 connection as it is, or any
+  [Drizzle](https://orm.drizzle.team) database, with the tables as a Drizzle schema for your own migrations.
 
 ## Install
 
 ```sh
 npm install brace-auth hono
 # only for what you use
-npm install @simplewebauthn/server oauth4webapi
+npm install @simplewebauthn/server oauth4webapi drizzle-orm
 ```
 
-Node 22 or later with `node:sqlite`, or any Node 20+ with better-sqlite3. ESM only.
+Node 22 or later with `node:sqlite`, or any Node 20+ with better-sqlite3 or a Drizzle database. ESM only.
 
 ## A few lines of Hono
 
@@ -38,7 +39,7 @@ import { createAuth } from 'brace-auth/hono';
 
 const db = new DatabaseSync('app.db');
 db.exec('PRAGMA foreign_keys = ON');
-createTables(db);
+await createTables(db);
 
 const auth = createAuth(db, {
   issuer: 'My App',
@@ -48,8 +49,8 @@ const auth = createAuth(db, {
 
 const app = new Hono();
 app.route('/auth', auth.routes);
-app.get('/private', (c) => {
-  const user = auth.userForToken(bearer(c.req.header('authorization')) ?? '');
+app.get('/private', async (c) => {
+  const user = await auth.userForToken(bearer(c.req.header('authorization')) ?? '');
   return user ? c.json({ hello: user.email }) : c.json({ error: 'unauthorized' }, 401);
 });
 
@@ -59,6 +60,8 @@ export default app;
 `POST /auth/setup` makes the first user, `POST /auth/login` returns `{ token, user }`, and the token goes in an
 `Authorization: Bearer` header.
 
+Everything that touches the database returns a promise, whichever database it is.
+
 ## What the app decides
 
 | Option | Purpose |
@@ -66,7 +69,7 @@ export default app;
 | `newAccount(how)` | The columns of a new account, or `null` to refuse it. `how` is `{ via: 'setup' }`, `{ via: 'invite', data }` or `{ via: 'provider', provider }`. It runs when the row is made, so a column default can't slip in. This is where roles come from. |
 | `columns` | Columns of `users` that are the app's own, such as `['role']`, read into every user. |
 | `me(user)` | What to add to `GET /me`. |
-| `links` | Emailed reset and magic links: `{ tokens, magic, url(kind, token), send(to, subject, text) }`. Without it there are none. |
+| `links` | Emailed reset and magic links: `{ tokens, magic, url(kind, token), send(to, subject, text) }`, and `compose(mail)` for your own wording. Without it there are none. |
 | `onEvent(c, event)` | Every sign-in, failure and change, for the app's audit log. |
 | `external(request)` | Who a request is from when something else knows, such as a login proxy. |
 | `session` | How the token travels: a bearer token, or `cookieSession()` for an `HttpOnly` cookie with a cross-site check. |
@@ -85,25 +88,41 @@ opaque JSON `data` (brace-cms stores `{ role }`); `newAccount` gets it back when
 
 **`brace-auth`**: `hashPassword`, `verifyPassword`, `hashToken`, `totp`, `base32`, `bearer`, `emailSchema`,
 `passwordSchema`, `breachedPassword`, `createLimiter`, `databaseLimits`, `qrSvg`, `createTables`, `upgradeTables`,
-`createTokens`, `createInvites`, `createTwoFactor`, `createApiKeys`, `openApi`, the
+`tableStatements`, `sqlite`, `createTokens`, `createInvites`, `createTickets`, `createTwoFactor`, `createApiKeys`, `openApi`, the
 provider client (`libraryClient`, `appleClientSecret`) and the WebAuthn client (`libraryWebAuthn`), and the types
-`Db`, `SqlValue`, `Realm` and `userRealm`.
+`Database`, `Db`, `SqlValue`, `Realm` and `userRealm`.
 
 **`brace-auth/hono`**: `createAuth`, `createPasskeys` and `createOAuth`, each returning Hono `routes`.
 
 **`brace-auth/client`**: `createClient`, typed calls to the routes for a browser app or another server.
 
+**`brace-auth/drizzle`**: `fromDrizzle`, which makes a Drizzle database one the library takes.
+**`brace-auth/drizzle/sqlite`**, **`/pg`** and **`/mysql`**: `authTables`, the library's tables as a Drizzle schema.
+
 The tests in `test/` show each of them in use.
 
 ## Database
 
-The library talks to SQLite through `Db`: `prepare(sql)` giving `run`, `get` and `all`, and `exec(sql)`. Both
-`node:sqlite`'s `DatabaseSync` and better-sqlite3's `Database` fit, and the library never imports either. It never
-binds a boolean, which better-sqlite3 refuses.
+A SQLite connection is given as it is: `node:sqlite`'s `DatabaseSync` and better-sqlite3's `Database` both fit, and
+the library never imports either. Postgres and MySQL come through Drizzle:
 
-`createTables(db)` makes `users`, `sessions`, `invites`, `auth_tokens`, `auth_flows`, `identities`, `passkeys`,
-`api_keys` and `auth_limits`, and adds the columns that tables of an earlier version lack.
-Add your own columns with `ALTER TABLE users ADD COLUMN`. See [DESIGN.md](DESIGN.md).
+```ts
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { fromDrizzle } from 'brace-auth/drizzle';
+
+const db = fromDrizzle(drizzle(process.env.DATABASE_URL!));
+await createTables(db);
+const auth = createAuth(db, { /* … */ });
+```
+
+The library's statements are plain SQL, written once for the three dialects and run through your connection or
+pool. Drizzle is only how they get there, and an optional peer dependency.
+
+`await createTables(db)` makes `users`, `sessions`, `invites`, `auth_tokens`, `auth_tickets`, `auth_flows`,
+`identities`, `passkeys`, `api_keys` and `auth_limits` in the dialect of the database, and adds the columns that
+tables of an earlier version lack. An app that keeps its schema with Drizzle takes the tables from
+`brace-auth/drizzle/pg` (or `/sqlite`, `/mysql`) and lets drizzle-kit make them. See
+[Database](docs/guide/database.md) and [DESIGN.md](DESIGN.md).
 
 ## Documentation
 
@@ -111,6 +130,7 @@ Guides, recipes and the full API are at <https://pavlovt.github.io/brace-auth/>.
 
 ## Status
 
-0.4.0. It began as what brace-cms needs, and now has what a public app needs too: sign-up, the account page, API
-keys and a client. See [Migrations](docs/guide/database.md#migrations) for upgrading from 0.3, and [ROADMAP.md](ROADMAP.md) for what
+0.5.0. It began as what brace-cms needs, and now has what a public app needs too: sign-up, the account page, API
+keys, a client, and Postgres and MySQL beside SQLite. 0.5 made every call that touches the database asynchronous:
+see [Migrations](docs/guide/database.md#migrations) for upgrading from 0.4, and [ROADMAP.md](ROADMAP.md) for what
 comes next.

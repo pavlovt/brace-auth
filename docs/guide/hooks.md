@@ -110,11 +110,39 @@ The hook must not throw. Do not put secrets in what it writes; the library never
 Your mail transport; see [Invites and links](invites-and-links.md#password-reset-and-magic-links). It is called after
 the answer is decided and must not tell the caller whether it worked: the request always answers `202`.
 
-It is synchronous in type. If sending is slow, start it and return, and report a failure to your own log:
+It may return a promise. The library does not wait for it, so how long your mail server takes tells nobody whether
+an address has an account, and a failure never fails the request: it goes to `links.onError(error, mail)`, or to
+`console.error` when you gave none.
 
 ```ts
-send: (to, subject, text) => void mailer.send({ to, subject, text }).catch((e) => log.error(e)),
+send: (to, subject, text) => mailer.send({ to, subject, text }),
+onError: (error, mail) => log.error({ error, to: mail.to, kind: mail.kind }, 'an email could not be sent'),
 ```
+
+## `links.compose(mail)`
+
+The emails are worded in English by the library. `compose` puts your own words, or the reader's language, in their
+place: it gets what the email is for and returns `{ subject, text }`, or `null` to keep the library's wording for
+that one.
+
+```ts
+compose: (mail) => {
+  if (mail.kind === 'reset') return { subject: 'Neues Passwort', text: `Hier setzt du dein Passwort neu:\n\n${mail.url}\n` };
+  if (mail.kind === 'code') return { subject: 'Dein Code', text: `Dein Code ist ${mail.code}.\n` };
+  return null;
+},
+```
+
+| `mail.kind` | Sent when | Carries |
+| --- | --- | --- |
+| `reset` | a password reset is asked for | `url` |
+| `magic` | a sign-in link is asked for | `url` |
+| `code` | a sign-in code is asked for | `code` |
+| `verify` | someone signs up | `url` |
+| `email` | a new email address is asked for, to the new address | `url` |
+| `email_changed` | the address was changed, to the old address | `email`, the new one |
+
+Every `mail` has `to`. `defaultMail(mail)` gives the library's own wording, to wrap or to fall back on.
 
 ## `links.url(kind, token)`
 

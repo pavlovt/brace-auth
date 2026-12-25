@@ -53,7 +53,8 @@ export function base32(bytes: Buffer): string {
 export const maxFailures = 5;
 export const lockMinutes = 15;
 
-export const emailSchema = v.pipe(v.string('Required'), v.trim(), v.toLowerCase(), v.email('Must be an email address'));
+// no address is longer than 254 characters, and the column that holds one is not either
+export const emailSchema = v.pipe(v.string('Required'), v.trim(), v.toLowerCase(), v.email('Must be an email address'), v.maxLength(254, 'Too long'));
 export const passwordSchema = v.pipe(v.string('Required'), v.minLength(8, 'At least 8 characters'), v.maxLength(200));
 export function bearer(header: string | undefined): string | undefined {
 	const match = header?.match(/^Bearer\s+(\S+)$/i);

@@ -27,7 +27,7 @@ Check it where you protect routes:
 
 ```ts
 const needs = (role: User['role']) => async (c, next) => {
-  const user = auth.userForToken(bearer(c.req.header('authorization')) ?? '');
+  const user = await auth.userForToken(bearer(c.req.header('authorization')) ?? '');
   if (!user) return c.json({ error: 'unauthorized' }, 401);
   if (user.role !== role && user.role !== 'admin') return c.json({ error: 'forbidden' }, 403);
   c.set('user', user);
@@ -54,7 +54,7 @@ const send = (to: string, subject: string, text: string) =>
 Use the same `send` for the invite link:
 
 ```ts
-const { token } = invites.issue(email, { role }, { createdBy: admin.email });
+const { token } = await invites.issue(email, { role }, { createdBy: admin.email });
 send(email, 'You are invited', `Open this link to choose a password:\n\n${appUrl}/invite?token=${token}\n`);
 ```
 
@@ -74,18 +74,44 @@ If you log only some requests, keep every event with `e.always` anyway: those ar
 
 ## Use better-sqlite3
 
-The `Db` interface is what both libraries share, so nothing changes but the connection:
+Its connection has the shape `node:sqlite`'s has, so nothing changes but the connection:
 
 ```ts
 import Database from 'better-sqlite3';
 
 const db = new Database('app.db');
 db.pragma('foreign_keys = ON');
-createTables(db);
+await createTables(db);
 ```
 
 The library never binds a boolean, which better-sqlite3 refuses. Do not pass one from `newAccount` either: use `1`
 and `0`.
+
+## Use Postgres or MySQL
+
+Give the library your Drizzle database through `fromDrizzle`; the rest of the app is the same:
+
+```ts
+import { drizzle } from 'drizzle-orm/mysql2';
+import { createTables, createTokens, databaseLimits } from 'brace-auth';
+import { fromDrizzle } from 'brace-auth/drizzle';
+import { createAuth } from 'brace-auth/hono';
+
+const db = fromDrizzle(drizzle(process.env.DATABASE_URL!));
+await createTables(db);
+
+const auth = createAuth(db, {
+  issuer: 'My App',
+  me: () => ({}),
+  newAccount: () => ({}),
+  // a server with a database of its own usually runs as several processes: share the limits
+  limits: databaseLimits(db),
+});
+await auth.ready;
+```
+
+To make the tables with drizzle-kit instead of `createTables`, see
+[Database](database.md#with-drizzles-migrations).
 
 ## Run behind a proxy
 
@@ -103,7 +129,7 @@ do it before the site is public.
 ## End every session of a user
 
 ```ts
-auth.revokeOtherSessions(user.id);
+await auth.revokeOtherSessions(user.id);
 ```
 
 Do it when you disable an account or change its role, since a session carries nothing but the id and is read fresh on
@@ -112,7 +138,7 @@ every request.
 ## Remove someone
 
 ```ts
-auth.removeAccount(user.id);
+await auth.removeAccount(user.id);
 ```
 
 It removes the account with its sessions, passkeys, linked providers, API keys and pending links. To shut someone out
@@ -125,7 +151,7 @@ Use an in-memory database and call the routes directly with Hono's `request`:
 ```ts
 const db = new DatabaseSync(':memory:');
 db.exec('PRAGMA foreign_keys = ON');
-createTables(db);
+await createTables(db);
 const app = new Hono().route('/auth', createAuth(db, { /* … */ }).routes);
 
 const made = await app.request('/auth/setup', {

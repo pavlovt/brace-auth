@@ -42,10 +42,10 @@ const call = (app: Hono, method: string, path: string, body?: unknown, token?: s
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 
-beforeEach(() => {
+beforeEach(async () => {
 	db = new DatabaseSync(':memory:');
 	db.exec('PRAGMA foreign_keys = ON');
-	createTables(db);
+	await createTables(db);
 	events = [];
 	sent = [];
 });
@@ -222,7 +222,7 @@ describe('two-factor', () => {
 		expect((await call(app, 'POST', '/auth/two-factor/disable', { code: backupCodes[0], password: ana.password }, t1)).status).toBe(204);
 		expect((await call(app, 'GET', '/auth/me', undefined, t1)).status).toBe(200);
 		expect((await call(app, 'GET', '/auth/me', undefined, t3)).status).toBe(401);
-		expect(auth.ticketUser(pending)).toBeUndefined();
+		expect(await auth.ticketUser(pending)).toBeUndefined();
 		const pendingRes = await call(app, 'POST', '/auth/login/code', { ticket: pending, code: '000000' });
 		expect([pendingRes.status, await pendingRes.json()]).toEqual([401, { error: 'login_expired' }]);
 	});
@@ -275,7 +275,7 @@ describe('invites', () => {
 	it('makes an account from what the invite carries, once', async () => {
 		const { app } = build();
 		await call(app, 'POST', '/auth/setup', ana);
-		const { token } = createInvites(db).issue('ed@example.com', { role: 'editor' });
+		const { token } = await createInvites(db).issue('ed@example.com', { role: 'editor' });
 		expect(await (await call(app, 'GET', `/auth/invite/${token}`)).json()).toEqual({ email: 'ed@example.com', role: 'editor', reset: false });
 		const accepted = await call(app, 'POST', `/auth/invite/${token}`, { password: 'another secret' });
 		expect(accepted.status).toBe(201);
@@ -289,7 +289,7 @@ describe('invites', () => {
 		await call(app, 'POST', '/auth/setup', ana);
 		const refusing = createAuth<User>(db, { issuer: 'x', columns: ['role'], me: () => ({}), newAccount: () => null });
 		const other = new Hono().route('/auth', refusing.routes);
-		const { token } = createInvites(db).issue('ed@example.com', { role: 'editor' });
+		const { token } = await createInvites(db).issue('ed@example.com', { role: 'editor' });
 		const res = await call(other, 'POST', `/auth/invite/${token}`, { password: 'another secret' });
 		expect(res.status).toBe(403);
 		expect(db.prepare('SELECT count(*) AS n FROM users').get()).toEqual({ n: 1 });
@@ -298,7 +298,7 @@ describe('invites', () => {
 	it('sets a new password from a reset invite, and ends the old sessions', async () => {
 		const { app } = build();
 		const { token: session, user } = (await (await call(app, 'POST', '/auth/setup', ana)).json()) as { token: string; user: User };
-		const { token } = createInvites(db).issue(ana.email, {}, { userId: user.id });
+		const { token } = await createInvites(db).issue(ana.email, {}, { userId: user.id });
 		expect(((await (await call(app, 'GET', `/auth/invite/${token}`)).json()) as { reset: boolean }).reset).toBe(true);
 		expect((await call(app, 'POST', `/auth/invite/${token}`, { password: 'brand new pass' })).status).toBe(200);
 		expect((await call(app, 'GET', '/auth/me', undefined, session)).status).toBe(401);
@@ -366,13 +366,13 @@ describe('passkeys', () => {
 			settings: { rpId: 'app.test', rpName: 'Test App', origins: ['https://app.test'] },
 			realm: userRealm,
 			webauthn,
-			personById: (id) => auth.accountById(id),
-			sessionUser: (t) => auth.userForToken(t),
-			startSession: (c, user, via) => auth.signIn(c, user as User, via, true),
-			ticketUser: (t) => auth.ticketUser(t),
-			finishTicket: (c, t, user, via) => auth.finishTicket(c, t, user as User, via),
+			personById: async (id) => await auth.accountById(id),
+			sessionUser: async (t) => await auth.userForToken(t),
+			startSession: async (c, user, via) => await auth.signIn(c, user as User, via, true),
+			ticketUser: async (t) => await auth.ticketUser(t),
+			finishTicket: async (c, t, user, via) => await auth.finishTicket(c, t, user as User, via),
 			confirm: (c, user, password) => auth.confirm(c, user as User, password),
-			revokeTickets: (id) => auth.revokeTickets(id),
+			revokeTickets: async (id) => await auth.revokeTickets(id),
 			onEvent: (_c, e) => events.push(e),
 		});
 		const host = new Hono().route('/auth', auth.routes).route('/auth', passkeys.routes);
@@ -409,7 +409,7 @@ describe('passkeys', () => {
 		expect((await call(host, 'DELETE', '/auth/passkeys/cred1', { password: ana.password }, token)).status).toBe(204);
 		expect((await call(host, 'GET', '/auth/me', undefined, token)).status).toBe(200);
 		expect((await call(host, 'GET', '/auth/me', undefined, freshOther)).status).toBe(401);
-		expect(auth.ticketUser(pendingTicket)).toBeUndefined();
+		expect(await auth.ticketUser(pendingTicket)).toBeUndefined();
 		expect(await (await call(host, 'GET', '/auth/passkeys', undefined, token)).json()).toEqual([]);
 		void otherSession;
 	});
@@ -436,13 +436,13 @@ describe('passkeys', () => {
 				authenticationOptions: async () => ({ challenge: `auth${++n}` }),
 				verifyAuthentication: async () => ({ counter: ++n }),
 			},
-			personById: (id) => auth.accountById(id),
-			sessionUser: (t) => auth.userForToken(t),
-			startSession: (c, user, via) => auth.signIn(c, user as User, via, true),
-			ticketUser: (t) => auth.ticketUser(t),
-			finishTicket: (c, t, user, via) => auth.finishTicket(c, t, user as User, via),
+			personById: async (id) => await auth.accountById(id),
+			sessionUser: async (t) => await auth.userForToken(t),
+			startSession: async (c, user, via) => await auth.signIn(c, user as User, via, true),
+			ticketUser: async (t) => await auth.ticketUser(t),
+			finishTicket: async (c, t, user, via) => await auth.finishTicket(c, t, user as User, via),
 			confirm: (c, user, password) => auth.confirm(c, user as User, password),
-			revokeTickets: (id) => auth.revokeTickets(id),
+			revokeTickets: async (id) => await auth.revokeTickets(id),
 		});
 		const host = new Hono().route('/auth', auth.routes).route('/auth', oauth.routes).route('/auth', passkeys.routes);
 
@@ -559,7 +559,7 @@ describe('providers', () => {
 		expect((await call(host, 'DELETE', '/auth/identities/google', { password: ana.password }, t1)).status).toBe(204);
 		expect((await call(host, 'GET', '/auth/me', undefined, t1)).status).toBe(200);
 		expect((await call(host, 'GET', '/auth/me', undefined, session2)).status).toBe(401);
-		expect(auth.ticketUser(pending)).toBeUndefined();
+		expect(await auth.ticketUser(pending)).toBeUndefined();
 		const pendingRes = await call(host, 'POST', '/auth/login/code', { ticket: pending, code: '000000' });
 		expect([pendingRes.status, await pendingRes.json()]).toEqual([401, { error: 'login_expired' }]);
 

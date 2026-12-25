@@ -65,7 +65,7 @@ user has the `id` and `email` and any [`columns`](database.md#your-own-columns) 
 import { bearer } from 'brace-auth';
 
 app.use('/api/*', async (c, next) => {
-  const user = auth.userForToken(bearer(c.req.header('authorization')) ?? '');
+  const user = await auth.userForToken(bearer(c.req.header('authorization')) ?? '');
   if (!user) return c.json({ error: 'unauthorized' }, 401);
   c.set('user', user);
   await next();
@@ -108,7 +108,7 @@ the app's own pages. The library's routers do this themselves. **Your own routes
 ```ts
 app.use('/api/*', async (c, next) => {
   if (auth.session.refuses?.(c)) return c.json({ error: 'cross_site' }, 403);
-  const user = auth.userOf(c);
+  const user = await auth.userOf(c);
   if (!user) return c.json({ error: 'unauthorized' }, 401);
   c.set('user', user);
   await next();

@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/hono.ts', 'src/client.ts'],
+  entry: ['src/index.ts', 'src/hono.ts', 'src/client.ts', 'src/drizzle.ts', 'src/drizzle/sqlite.ts', 'src/drizzle/pg.ts', 'src/drizzle/mysql.ts'],
   format: ['esm'],
   target: 'node20',
   dts: true,

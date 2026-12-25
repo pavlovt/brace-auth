@@ -16,6 +16,23 @@ jobs:
         hono: [5]
         include:
           - { node: 24, hono: 4 }
+    # the same flows run on a Postgres and a MySQL server; SQLite and PGlite need none
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready" --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: test
+        ports: ['3306:3306']
+        options: --health-cmd "mysqladmin ping -ptest" --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      POSTGRES_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+      MYSQL_URL: mysql://root:test@127.0.0.1:3306/mysql?allowPublicKeyRetrieval=true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

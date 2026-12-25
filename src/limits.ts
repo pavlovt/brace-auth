@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Db } from './db.ts';
+import { open, type Database } from './db.ts';
 
 const maxEntries = 10_000;
 const sweepBatch = 64;
@@ -7,7 +7,8 @@ const sweepBatch = 64;
 /**
  * A limit on how often something may be done, per key, in memory. `hit` counts one go and says how many
  * seconds to wait when the key has used up its `max` in the window, or 0 when it may go ahead. For limiting
- * failures only, `blocked` asks without counting, `hit` is then called for each failure, and `clear` after a success.
+ * a guess, `hit` counts the try before it is checked, so tries made at once cannot all get through, `undo` takes one
+ * back when it was right, and `clear` forgets the key. `blocked` asks without counting.
  */
 export function createLimiter({ max, windowMs }: { max: number; windowMs: number }) {
 	const seen = new Map<string, { count: number; until: number }>();
@@ -36,6 +37,11 @@ export function createLimiter({ max, windowMs }: { max: number; windowMs: number
 		clear(key: string) {
 			drop(key);
 		},
+		/** Takes one go back, for a try that was counted before it was known to be right. */
+		undo(key: string) {
+			const entry = seen.get(key);
+			if (entry && --entry.count <= 0) drop(key);
+		},
 		hit(key: string): number {
 			const now = Date.now();
 			const entry = seen.get(key);
@@ -63,13 +69,18 @@ export function createLimiter({ max, windowMs }: { max: number; windowMs: number
 	};
 }
 
+/** A number, at once or later: a limit in memory answers at once, one in a database later. */
+type Soon<T> = T | Promise<T>;
+
 /** A limit per key: what `createLimiter` gives, and what a limit kept somewhere else has to give. */
 export type Limiter = {
 	/** Counts one go. Seconds to wait when the key has used up its `max` in the window, or 0. */
-	hit(key: string): number;
+	hit(key: string): Soon<number>;
 	/** The same answer without counting. */
-	blocked(key: string): number;
-	clear(key: string): void;
+	blocked(key: string): Soon<number>;
+	/** Takes one go back. */
+	undo(key: string): Soon<void>;
+	clear(key: string): Soon<void>;
 };
 
 /** Makes the limiters of a router. `name` tells one limit from another, such as `login.email`. */
@@ -80,40 +91,56 @@ export const memoryLimits: Limits = (_name, options) => createLimiter(options);
 
 /**
  * Limits kept in the database, in the `auth_limits` table, so they outlast a restart and are shared by every process
- * that opens the same file. Give it to `createAuth` and `createPasskeys` as `limits`.
+ * that uses the same database. Give it to `createAuth` and `createPasskeys` as `limits`.
  */
-export function databaseLimits(db: Db): Limits {
-	const read = db.prepare('SELECT count, until FROM auth_limits WHERE key = ?');
-	// one statement counts a go, or starts the window again when the old one has run out
-	const count = db.prepare(
-		`INSERT INTO auth_limits (key, count, until) VALUES (?, 1, ?)
-		 ON CONFLICT (key) DO UPDATE SET
-			count = CASE WHEN until <= ? THEN 1 ELSE count + 1 END,
-			until = CASE WHEN until <= ? THEN excluded.until ELSE until END
-		 RETURNING count, until`,
-	);
-	const remove = db.prepare('DELETE FROM auth_limits WHERE key = ?');
-	const prune = db.prepare('DELETE FROM auth_limits WHERE until <= ?');
+export function databaseLimits(database: Database): Limits {
+	const db = open(database);
+	const read = db.prepare('SELECT hits, reset_at FROM auth_limits WHERE id = ?');
+	// One statement counts a go, or starts the window again when the old one has run out. `hits` is set first: MySQL
+	// gives a later assignment the new value of an earlier one, and `reset_at` must be read as it was.
+	const counted = 'hits = CASE WHEN auth_limits.reset_at <= ? THEN 1 ELSE auth_limits.hits + 1 END, reset_at = CASE WHEN auth_limits.reset_at <= ? THEN ? ELSE auth_limits.reset_at END';
+	const count = db.prepare(`INSERT INTO auth_limits (id, hits, reset_at) VALUES (?, 1, ?) ${db.dialect === 'mysql' ? `ON DUPLICATE KEY UPDATE ${counted}` : `ON CONFLICT (id) DO UPDATE SET ${counted} RETURNING hits, reset_at`}`);
+	const back = db.prepare('UPDATE auth_limits SET hits = hits - 1 WHERE id = ? AND hits > 0');
+	const remove = db.prepare('DELETE FROM auth_limits WHERE id = ?');
+	const prune = db.prepare('DELETE FROM auth_limits WHERE reset_at <= ?');
 	let pruned = 0;
 	// a key is whatever a request sent, such as an email: a long one is stored as its hash, so a row stays small
 	const row = (name: string, key: string) => `${name}:${key.length > 100 ? createHash('sha256').update(key).digest('hex') : key}`;
+	type Row = { hits: number; reset_at: number | string } | undefined;
+	// a big number is a string from Postgres
+	const shaped = (found: Row) => found && { hits: Number(found.hits), resetAt: Number(found.reset_at) };
+	const state = async (id: string) => shaped((await read.get(id)) as Row);
+	/** Counts a go and says what the count is now. Each of several at once gets its own number. */
+	const counting = async (id: string, now: number, windowMs: number) => {
+		const values = [id, now + windowMs, now, now, now + windowMs];
+		if (db.dialect !== 'mysql') return shaped((await count.get(...values)) as Row);
+		// MySQL returns nothing from a statement that writes: the row stays locked until the count is read back
+		return db.transaction(async () => {
+			await count.run(...values);
+			return state(id);
+		});
+	};
 	return (name, { max, windowMs }) => ({
-		hit(key) {
+		async hit(key) {
 			const now = Date.now();
 			if (now - pruned > 60_000) {
 				pruned = now;
-				prune.run(now);
+				await prune.run(now);
 			}
-			const found = count.get(row(name, key), now + windowMs, now, now) as { count: number; until: number };
-			return found.count > max ? Math.ceil((found.until - now) / 1000) : 0;
+			const id = row(name, key);
+			const found = await counting(id, now, windowMs);
+			return found && found.hits > max ? Math.max(1, Math.ceil((found.resetAt - now) / 1000)) : 0;
 		},
-		blocked(key) {
+		async blocked(key) {
 			const now = Date.now();
-			const found = read.get(row(name, key)) as { count: number; until: number } | undefined;
-			return found && found.until > now && found.count >= max ? Math.ceil((found.until - now) / 1000) : 0;
+			const found = await state(row(name, key));
+			return found && found.resetAt > now && found.hits >= max ? Math.ceil((found.resetAt - now) / 1000) : 0;
 		},
-		clear(key) {
-			remove.run(row(name, key));
+		async undo(key) {
+			await back.run(row(name, key));
+		},
+		async clear(key) {
+			await remove.run(row(name, key));
 		},
 	});
 }

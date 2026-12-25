@@ -16,7 +16,9 @@ by passing their own realm.
 ## Tables
 
 `users`, `sessions`, `invites`, `auth_tokens`, `auth_flows`, `identities` and `passkeys`, named as brace-cms names
-them. `auth_tokens.subject` and `identities.owner` are checked to be `user` or `visitor`. The library never makes a
+them, and `api_keys`, `auth_tickets` and `auth_limits`, which came later. They are said once, in `tables` of
+`db.ts`, as kinds of column; `createTables` writes them in the dialect of the database, and the Drizzle schemas
+repeat them by hand so their columns are typed. A test compares the two. The library never makes a
 table the app didn't ask for, apart from `createTables`; an app with its own `users` table can make the same columns
 itself.
 
@@ -48,10 +50,37 @@ so it cannot guard such routes; the app calls the functions from its own, behind
 
 ## Storage interface
 
-`Db` is `prepare` and `exec`. `node:sqlite` and better-sqlite3 both have the shape, so the library does not import
-either, and kvesto can pass the connection its Drizzle setup wraps. Two differences to keep in mind: better-sqlite3
-throws on a boolean parameter, so none is ever bound; and `node:sqlite` rows have a null prototype, so rows are
-read by property, never by prototype methods.
+`Db` is `all`, `run` and `transaction`, each returning a promise, and a `dialect`. Postgres and MySQL answer later,
+so there is one asynchronous code path for the three databases instead of a synchronous one for SQLite beside it;
+on SQLite the promises are settled at once. `sqlite()` makes a `Db` from a `node:sqlite` or better-sqlite3
+connection, which both have the shape it needs, so the library imports neither. Two differences to keep in mind:
+better-sqlite3 throws on a boolean parameter, so none is ever bound; and `node:sqlite` rows have a null prototype,
+so rows are read by property, never by prototype methods.
+
+**Drizzle carries the statements, it does not write them.** Drizzle's builders for SQLite, Postgres and MySQL are
+three APIs, so writing the queries with them would mean three copies. The statements are SQL, written once in what
+the dialects share, with `?` for each value; `fromDrizzle` hands them to whichever Drizzle database it was given.
+What differs is kept to three places: the upsert of the limiter, which has no common spelling; reading back what a
+statement wrote, where MySQL has no `RETURNING`; and the column types of `createTables`.
+
+**Used once, without `RETURNING`.** A token, a ticket, an invite, a backup code and a passkey's counter are each
+used up by one `DELETE` or `UPDATE` whose `WHERE` holds the condition, and whoever's statement changed a row has it.
+That is the same on every database and needs no lock.
+
+**A transaction on SQLite spans awaits.** The connection is synchronous and shared with the app, so while a
+transaction of the library is open, every other statement made through the library waits for it. A transaction
+awaits nothing but the database, so on SQLite it is over within the turn of the event loop that began it, and
+nothing of the app's can come in between. One gate serves every SQLite connection of the process: a second
+connection to the same file would otherwise wait, synchronously, for a transaction that cannot go on.
+
+**The first account is made behind a lock.** On SQLite a transaction is alone. On Postgres and MySQL two of them
+could both see no users and both make one, so the setup first takes a row of `auth_limits` for writing, and the
+second waits there until the first is done.
+
+## What is kept between two steps
+
+The ticket of the two-factor code step and the challenge of a passkey are rows of `auth_tickets`, by their hash, for
+five minutes. They were in the memory of the process once, which tied both steps of a login to one process.
 
 ## Optional peers
 

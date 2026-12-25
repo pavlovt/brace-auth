@@ -30,9 +30,9 @@ function build({ cookies = false }: { cookies?: boolean } = {}) {
 		webauthn: {} as WebAuthn,
 		personById: auth.accountById,
 		sessionUser: auth.userForToken,
-		startSession: (c, user, via) => auth.signIn(c, user as User, via, true),
+		startSession: async (c, user, via) => await auth.signIn(c, user as User, via, true),
 		ticketUser: auth.ticketUser,
-		finishTicket: (c, ticket, user, via) => auth.finishTicket(c, ticket, user as User, via),
+		finishTicket: async (c, ticket, user, via) => await auth.finishTicket(c, ticket, user as User, via),
 		confirm: (c, user, password) => auth.confirm(c, user as User, password),
 		session: auth.session,
 	});
@@ -53,10 +53,10 @@ function build({ cookies = false }: { cookies?: boolean } = {}) {
 
 const tokenIn = (text: string) => /token=([A-Za-z0-9_-]{43})/.exec(text)![1];
 
-beforeEach(() => {
+beforeEach(async () => {
 	db = new DatabaseSync(':memory:');
 	db.exec('PRAGMA foreign_keys = ON');
-	createTables(db);
+	await createTables(db);
 	sent = [];
 });
 
@@ -116,7 +116,7 @@ describe('the client', () => {
 
 	it('signs up, signs in by link and by code, and deletes the account', async () => {
 		const { client, auth } = build();
-		auth.createAccount('owner@example.com', '', { via: 'setup' });
+		await auth.createAccount('owner@example.com', '', { via: 'setup' });
 		expect(await client.signUp.request(ana.email, ana.password)).toEqual({ ok: true });
 		const made = await client.signUp.confirm(tokenIn(sent[0]), ana.password);
 		expect(client.token.get()).toBe(made.token);

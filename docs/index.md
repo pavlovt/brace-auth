@@ -2,7 +2,7 @@
 
 ![brace-auth: a padlock inside braces](images/banner.png)
 
-Sign-in for [Hono](https://hono.dev) apps on SQLite: passwords, sign-up, two-factor login, invites, password reset,
+Sign-in for [Hono](https://hono.dev) apps on SQLite, Postgres or MySQL: passwords, sign-up, two-factor login, invites, password reset,
 magic links, passkeys, sign-in with providers and API keys. Your app keeps its roles, permissions and mail; the library keeps the
 accounts, sessions and the checks.
 
@@ -23,7 +23,7 @@ admin can use it. It is MIT licensed, ESM only, and written in TypeScript.
 - **Providers**: Google, Microsoft, GitHub, Apple and any OpenID Connect provider, with linked identities.
 - **Sessions** as bearer tokens, or in an `HttpOnly` cookie with a check against requests other sites start, with
   limits that can be shared between processes.
-- **Any SQLite**: `node:sqlite` or better-sqlite3, through a small interface.
+- **SQLite, Postgres or MySQL**: a `node:sqlite` or better-sqlite3 connection as it is, or any Drizzle database.
 
 ## What stays in your app
 
@@ -33,7 +33,7 @@ hook for each: [`newAccount`, `onEvent`, `links.send`](guide/hooks.md).
 ## Guides
 
 1. [Getting started](guide/getting-started.md): install, a first server, and the first requests.
-2. [Database](guide/database.md): the connection the library needs, the tables, and realms.
+2. [Database](guide/database.md): SQLite, Postgres or MySQL, Drizzle, the tables, and realms.
 3. [Sessions](guide/sessions.md): bearer tokens, logging out, and protecting your own routes.
 4. [Accounts](guide/accounts.md): signing up, and changing the password, the email and deleting the account.
 5. [Two-factor](guide/two-factor.md): authenticator codes, backup codes, and requiring them.

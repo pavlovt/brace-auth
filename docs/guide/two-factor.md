@@ -28,7 +28,7 @@ With two-factor on, `POST /auth/login` checks the password and answers with a ti
 ```
 
 The second step is `POST /auth/login/code` with `{ "ticket": "…", "code": "123456" }`, which answers `{ token, user }`.
-A ticket lasts 5 minutes and is kept in memory, so a restart of the server asks the user to log in again. Other ways
+A ticket lasts 5 minutes and is kept in the database, by its hash, so the code step may reach another process than the password step did. Other ways
 of signing in follow the same two steps: a [magic link](invites-and-links.md#magic-links), a reset through an invite,
 and a [provider](providers.md) all ask for the code too. A passkey that checked the person already counts as two
 factors, so [signing in with one](passkeys.md) skips it.
@@ -81,11 +81,11 @@ argument `{ key }` stores the secrets encrypted, as [`encryptionKey`](security.m
 import { createTwoFactor, userRealm } from 'brace-auth';
 
 const two = createTwoFactor(db, userRealm);
-const secret = two.begin(userId);       // a Buffer, stored but not in force
+const secret = await two.begin(userId);       // a Buffer, stored but not in force
 two.otpSetup(email, secret, 'My App');  // { secret, uri, qr }
-two.useCode(userId, '123456');          // 'app' | 'backup' | null
-two.turnOn(userId);
-two.newBackupCodes(userId);             // the ten codes, shown once
-two.enabled(userId);
-two.reset(userId);
+await two.useCode(userId, '123456');          // 'app' | 'backup' | null
+await two.turnOn(userId);
+await two.newBackupCodes(userId);             // the ten codes, shown once
+await two.enabled(userId);
+await two.reset(userId);
 ```

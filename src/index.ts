@@ -1,5 +1,7 @@
 export * from './crypto.ts';
-export * from './db.ts';
+export { columnType, createTables, missingColumns, sqlite, tables, tableStatements, upgradeTables, userRealm } from './db.ts';
+export type { ColumnKind, Database, Db, Dialect, Realm, SqliteConnection, SqlValue, TableColumn, TableShape } from './db.ts';
+export * from './tickets.ts';
 export * from './limits.ts';
 export * from './qr.ts';
 export * from './tokens.ts';

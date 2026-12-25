@@ -3,14 +3,14 @@ import { Hono, type Context } from 'hono';
 import * as v from 'valibot';
 import { createApiKeys, type ApiKey } from './api-keys.ts';
 import { emailSchema, hashPassword, hashToken, lockMinutes, maxFailures, passwordSchema, verifyPassword, type PasswordCheck } from './crypto.ts';
-import { missingColumns, userRealm, type Db, type SqlValue } from './db.ts';
+import { lock, missingColumns, open, Refused, userRealm, type Database, type SqlValue } from './db.ts';
 import type { Account, AuthEvent, NewAccount } from './events.ts';
 import { createInvites } from './invites.ts';
 import { memoryLimits, type Limits } from './limits.ts';
 import { bearerSession, type SessionTransport } from './session.ts';
 import type { createTokens } from './tokens.ts';
 import { createTwoFactor } from './two-factor.ts';
-import { inTransaction } from './tx.ts';
+import { createTickets } from './tickets.ts';
 
 const ticketMinutes = 5;
 const tokenFormat = /^[A-Za-z0-9_-]{43}$/;
@@ -25,6 +25,31 @@ const credentials = v.object({ email: emailSchema, password: passwordSchema });
 
 /** The kinds of emailed link `links.url` is asked for. */
 export type LinkKind = 'reset' | 'magic' | 'verify' | 'email';
+
+/** An email the library sends: what it is for, who it goes to, and the link or code it carries. */
+export type Mail =
+	| { kind: 'reset' | 'magic' | 'verify' | 'email'; to: string; url: string }
+	| { kind: 'code'; to: string; code: string }
+	/** Told to the old address when the account's address was changed; `email` is the new one. */
+	| { kind: 'email_changed'; to: string; email: string };
+
+/** The emails as the library words them, in English. `links.compose` puts the app's own in their place. */
+export function defaultMail(mail: Mail): { subject: string; text: string } {
+	switch (mail.kind) {
+		case 'reset':
+			return { subject: 'Reset your password', text: `Somebody asked to reset the password of this account. The link works once, for 30 minutes. If it was not you, ignore this email.\n\n${mail.url}\n` };
+		case 'magic':
+			return { subject: 'Your sign-in link', text: `Open this link to sign in. It works once, for 15 minutes. If it was not you, ignore this email.\n\n${mail.url}\n` };
+		case 'verify':
+			return { subject: 'Confirm your email address', text: `Open this link to finish making your account. It works once, for 24 hours. If it was not you, ignore this email.\n\n${mail.url}\n` };
+		case 'email':
+			return { subject: 'Confirm your new email address', text: `Open this link to make this the email address of your account. It works once, for 24 hours. If it was not you, ignore this email.\n\n${mail.url}\n` };
+		case 'code':
+			return { subject: 'Your sign-in code', text: `Your sign-in code is ${mail.code}. It works once, for 15 minutes. If it was not you, ignore this email.\n` };
+		case 'email_changed':
+			return { subject: 'Your email address was changed', text: `The email address of your account is now ${mail.email}. If it was not you, reset your password and get in touch.\n` };
+	}
+}
 
 /** A session as its owner sees it in a list. */
 export type SessionInfo = {
@@ -62,9 +87,19 @@ export type AuthOptions<U extends Account> = {
 	/**
 	 * Emailed links: the tokens, where the links go, and a way to send. Without it there are none. `url` is asked for a
 	 * `reset` and a `magic` link, for the `verify` link of a sign-up and for the `email` link that confirms a new address.
-	 * `codes` adds six-digit sign-in codes by email.
+	 * `codes` adds six-digit sign-in codes by email. `compose` words an email the app's own way, or in the reader's
+	 * language; null leaves it as the library words it. `send` is not waited for, so how long a mail server takes tells
+	 * nobody whether an address has an account; when it fails, `onError` is told, or the console.
 	 */
-	links?: { tokens: ReturnType<typeof createTokens>; magic: boolean; codes?: boolean; url: (kind: LinkKind, token: string) => string; send: (to: string, subject: string, text: string) => void };
+	links?: {
+		tokens: ReturnType<typeof createTokens>;
+		magic: boolean;
+		codes?: boolean;
+		url: (kind: LinkKind, token: string) => string;
+		send: (to: string, subject: string, text: string) => unknown;
+		compose?: (mail: Mail) => { subject: string; text: string } | null | undefined;
+		onError?: (error: unknown, mail: Mail) => void;
+	};
 	/** The client's address, for limits. */
 	addressOf?: (c: Context) => string | null;
 	onEvent?: (c: Context, event: AuthEvent) => void;
@@ -95,60 +130,65 @@ export type AuthOptions<U extends Account> = {
 /** What `createAuth` gives: the routes, and what the other routers and the app use them for. */
 export type Auth<U extends Account> = {
 	routes: Hono;
+	/**
+	 * Settled when the database was found to have every column the library needs, and refused with what is missing
+	 * otherwise. `await auth.ready` at the start says so before the first request does.
+	 */
+	ready: Promise<void>;
 	/** The user a session token belongs to, or undefined when it is unknown or expired. */
-	userForToken(token: string): U | undefined;
+	userForToken(token: string): Promise<U | undefined>;
 	/** The signed-in user of a request, by the token the session transport reads from it. */
-	userOf(c: Context): U | undefined;
+	userOf(c: Context): Promise<U | undefined>;
 	/** The session token of a request, wherever the session transport keeps it. */
 	tokenOf(c: Context): string | undefined;
 	/** The session transport in use, for the other routers and for the app's own check of `refuses`. */
 	session: SessionTransport;
 	/** An admin requires two-factor login and this user hasn't turned it on. */
-	mustSetUpTwoFactor(userId: string): boolean;
+	mustSetUpTwoFactor(userId: string): Promise<boolean>;
 	/** Finishes a sign-in that someone else vouched for, as a provider does: the code step when it is on, else a session. */
-	signIn(c: Context, user: U, via: string, skipCode?: boolean): Response;
+	signIn(c: Context, user: U, via: string, skipCode?: boolean): Promise<Response>;
 	/** The user a ticket of the code step is for; undefined when it is unknown or expired, or two-factor login is off. */
-	ticketUser(ticket: unknown): U | undefined;
+	ticketUser(ticket: unknown): Promise<U | undefined>;
 	/** Ends the code step with something done elsewhere, such as a passkey. */
-	finishTicket(c: Context, ticket: string, user: U, via: string): Response;
+	finishTicket(c: Context, ticket: string, user: U, via: string): Promise<Response>;
 	/** Asks a signed-in user to prove who they are again; null when it is proved, else the answer to send. */
 	confirm(c: Context, user: U, password: unknown): Promise<Response | null>;
 	/** Ends all sessions of the account except the current bearer token (or all sessions if omitted), and drops pending login tickets. */
-	revokeOtherSessions(userId: string, currentToken?: string): void;
+	revokeOtherSessions(userId: string, currentToken?: string): Promise<void>;
 	/** Drops any pending two-factor login tickets of the account. */
-	revokeTickets(userId: string): void;
-	accountById(id: string): U | undefined;
-	accountByEmail(email: string): U | undefined;
+	revokeTickets(userId: string): Promise<void>;
+	accountById(id: string): Promise<U | undefined>;
+	accountByEmail(email: string): Promise<U | undefined>;
 	/** Makes an account. Null when the app refuses the reason. `values` are the columns the app gave it. */
-	createAccount(email: string, passwordHash: string, how: NewAccount): { account: U; values: Record<string, SqlValue> } | null;
+	createAccount(email: string, passwordHash: string, how: NewAccount): Promise<{ account: U; values: Record<string, SqlValue> } | null>;
 	/** The session of a request: its id, its times and who is impersonating, or undefined. */
-	sessionOf(c: Context): SessionInfo | undefined;
+	sessionOf(c: Context): Promise<SessionInfo | undefined>;
 	/** The open sessions of an account, newest first. */
-	sessions(userId: string): SessionInfo[];
+	sessions(userId: string): Promise<SessionInfo[]>;
 	/** Ends one session by its id. With `userId`, only when it is that account's. False when there is none. */
-	revokeSession(id: string, userId?: string): boolean;
+	revokeSession(id: string, userId?: string): Promise<boolean>;
 	/** The API keys: `issue`, `verify`, `list`, `revoke`. */
 	apiKeys: ReturnType<typeof createApiKeys>;
 	/** The user an API key belongs to and the key's record, or undefined when it is unknown, expired or the user is banned. */
-	userForApiKey(key: unknown): { user: U; key: ApiKey } | undefined;
+	userForApiKey(key: unknown): Promise<{ user: U; key: ApiKey } | undefined>;
 	/** Shuts an account out: its sessions end, and it cannot sign in until `unban`. False when there is no such account. */
-	ban(userId: string, reason?: string): boolean;
-	unban(userId: string): boolean;
+	ban(userId: string, reason?: string): Promise<boolean>;
+	unban(userId: string): Promise<boolean>;
 	/** When and why an account was banned, or null. */
-	banned(userId: string): { at: string; reason: string | null } | null;
+	banned(userId: string): Promise<{ at: string; reason: string | null } | null>;
 	/**
 	 * A short session as another user, for an admin of the app; who may do this is the app's to check. The session is
 	 * marked with the admin's id, cannot be renewed and cannot confirm anything that asks for the password. Null when
 	 * the user is unknown or banned.
 	 */
-	impersonate(c: Context, admin: U, userId: string, options?: { minutes?: number }): { token: string; user: U; expiresAt: string } | null;
+	impersonate(c: Context, admin: U, userId: string, options?: { minutes?: number }): Promise<{ token: string; user: U; expiresAt: string } | null>;
 	/** Deletes an account and everything of it the library keeps. False when there is none. */
-	removeAccount(userId: string): boolean;
+	removeAccount(userId: string): Promise<boolean>;
 };
 
 /** Logging in, the first-run setup and accepting invites. */
 export function createAuth<U extends Account>(
-	db: Db,
+	database: Database,
 	{
 		me,
 		issuer,
@@ -174,9 +214,8 @@ export function createAuth<U extends Account>(
 		apiKeys: apiKeyRoutes = false,
 	}: AuthOptions<U>,
 ): Auth<U> {
+	const db = open(database);
 	const realm = userRealm.event.realm;
-	const lacking = missingColumns(db);
-	if (lacking.length) throw new Error(`brace-auth: the database was made by an earlier version and lacks ${lacking.join(', ')}. Call createTables(db) or upgradeTables(db) before createAuth.`);
 	const selected = ['id', 'email', ...columns];
 	/** An account as the app sees it: only the columns it asked for, never the password hash or the secrets. */
 	const pick = (row: Record<string, unknown>) => Object.fromEntries(selected.map((name) => [name, row[name]])) as U;
@@ -194,7 +233,8 @@ export function createAuth<U extends Account>(
 	);
 	const sessionsOfUser = db.prepare(`SELECT ${sessionColumns} FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC`);
 	const touchSession = db.prepare('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE token_hash = ?');
-	const deleteSessionById = db.prepare('DELETE FROM sessions WHERE id = ? AND (? IS NULL OR user_id = ?)');
+	const deleteSessionById = db.prepare('DELETE FROM sessions WHERE id = ?');
+	const deleteSessionOf = db.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?');
 	const banState = db.prepare('SELECT banned_at, ban_reason FROM users WHERE id = ?');
 	const setBan = db.prepare('UPDATE users SET banned_at = ?, ban_reason = ? WHERE id = ?');
 	const setEmail = db.prepare('UPDATE users SET email = ? WHERE id = ?');
@@ -203,6 +243,8 @@ export function createAuth<U extends Account>(
 	const deleteSession = db.prepare('DELETE FROM sessions WHERE token_hash = ?');
 	const deleteExpired = db.prepare('DELETE FROM sessions WHERE expires_at <= ?');
 	const userById = db.prepare(`SELECT ${selected.join(', ')} FROM users WHERE id = ?`);
+	const passwordHashOf = db.prepare('SELECT password_hash FROM users WHERE id = ?');
+	const deletePasskeysOf = db.prepare(`DELETE FROM ${userRealm.passkeys} WHERE ${userRealm.idColumn} = ?`);
 
 	const factors = createTwoFactor(db, userRealm, { key: encryptionKey });
 	const { state: twoFactor, enabled, newBackupCodes, useCode } = factors;
@@ -213,15 +255,26 @@ export function createAuth<U extends Account>(
 	const verifySignUp = signUpOptions.verify ?? !!links;
 	if (signUpOn && verifySignUp && !links) throw new Error('brace-auth: signUp with verify needs links, to send the email');
 
-	const setupRequired = () => (countUsers.get() as { n: number }).n === 0;
+	const ready = (async () => {
+		const lacking = await missingColumns(db);
+		if (lacking.length) {
+			throw new Error(`brace-auth: the database lacks ${lacking.join(', ')}. Call createTables(db) or upgradeTables(db) before createAuth, or run the migration of your own schema.`);
+		}
+		await factors.ready();
+	})();
+	// said again to every request, and to whoever awaits `ready`; not an unhandled rejection besides
+	ready.catch(() => {});
+
+	// a count is a string from Postgres
+	const setupRequired = async () => Number(((await countUsers.get()) as { n: number | string }).n) === 0;
 
 	/** A new session. The request says where it began; an impersonating admin and a shorter life are for `impersonate`. */
-	const startSession = (userId: string, c?: Context, { impersonatedBy = null, minutes = sessionDays * 1440 }: { impersonatedBy?: string | null; minutes?: number } = {}) => {
+	const startSession = async (userId: string, c?: Context, { impersonatedBy = null, minutes = sessionDays * 1440 }: { impersonatedBy?: string | null; minutes?: number } = {}) => {
 		const token = randomBytes(32).toString('base64url');
 		const now = Date.now();
 		const at = new Date(now).toISOString();
-		deleteExpired.run(at);
-		insertSession.run(
+		await deleteExpired.run(at);
+		await insertSession.run(
 			hashToken(token),
 			userId,
 			new Date(now + minutes * 60_000).toISOString(),
@@ -247,10 +300,10 @@ export function createAuth<U extends Account>(
 	});
 
 	/** The user and the session of a token. Notes that the session was used, at most once a minute, and renews it when asked. */
-	const lookUp = (token: string): { user: U; session: SessionInfo; renewed: boolean } | undefined => {
+	const lookUp = async (token: string): Promise<{ user: U; session: SessionInfo; renewed: boolean } | undefined> => {
 		const hash = hashToken(token);
 		const now = Date.now();
-		const row = sessionUser.get(hash, new Date(now).toISOString()) as Record<string, unknown> | undefined;
+		const row = (await sessionUser.get(hash, new Date(now).toISOString())) as Record<string, unknown> | undefined;
 		if (!row) return undefined;
 		const found = toSession(row);
 		let renewed = false;
@@ -258,33 +311,33 @@ export function createAuth<U extends Account>(
 			found.lastUsedAt = new Date(now).toISOString();
 			renewed = renew && !found.impersonatedBy;
 			if (renewed) found.expiresAt = new Date(now + sessionDays * 86_400_000).toISOString();
-			touchSession.run(found.lastUsedAt, found.expiresAt, hash);
+			await touchSession.run(found.lastUsedAt, found.expiresAt, hash);
 		}
 		return { user: pick(row), session: found, renewed };
 	};
 
 	/** The user a session token belongs to, or undefined when it is unknown or expired. */
-	const userForToken = (token: string): U | undefined => lookUp(token)?.user;
+	const userForToken = async (token: string): Promise<U | undefined> => (await lookUp(token))?.user;
 
 	const tokenOf = (c: Context) => session.read(c);
 	/** The user and the session of a request. A renewed session is told to the transport, so a cookie lasts as long. */
-	const signedInAs = (c: Context) => {
+	const signedInAs = async (c: Context) => {
 		const token = tokenOf(c);
-		const found = token ? lookUp(token) : undefined;
+		const found = token ? await lookUp(token) : undefined;
 		if (found?.renewed) session.renew?.(c, token!);
 		return found;
 	};
-	const userOf = (c: Context) => signedInAs(c)?.user;
-	const sessionOf = (c: Context) => signedInAs(c)?.session;
+	const userOf = async (c: Context) => (await signedInAs(c))?.user;
+	const sessionOf = async (c: Context) => (await signedInAs(c))?.session;
 	/** The answer for an admin who is signed in as the user and tries what only the user may do; null otherwise. */
-	const notTheUser = (c: Context) => (sessionOf(c)?.impersonatedBy ? c.json({ error: 'impersonating' }, 403) : null);
+	const notTheUser = (c: Context, current: SessionInfo) => (current.impersonatedBy ? c.json({ error: 'impersonating' }, 403) : null);
 
-	const banned = (userId: string) => {
-		const row = banState.get(userId) as { banned_at: string | null; ban_reason: string | null } | undefined;
+	const banned = async (userId: string) => {
+		const row = (await banState.get(userId)) as { banned_at: string | null; ban_reason: string | null } | undefined;
 		return row?.banned_at ? { at: row.banned_at, reason: row.ban_reason } : null;
 	};
-	const shutOut = (c: Context, user: { id: string; email: string }) => {
-		if (!banned(user.id)) return null;
+	const shutOut = async (c: Context, user: { id: string; email: string }) => {
+		if (!(await banned(user.id))) return null;
 		onEvent?.(c, { action: 'auth.login_failed', actor: user.email, details: { banned: true }, always: true });
 		return c.json({ error: 'banned' }, 403);
 	};
@@ -300,29 +353,30 @@ export function createAuth<U extends Account>(
 		return inAnswer === undefined ? {} : { token: inAnswer };
 	};
 
-	const accountById = (id: string) => userById.get(id) as U | undefined;
-	const accountByEmail = (email: string) => {
-		const row = userByEmail.get(email) as Record<string, unknown> | undefined;
+	const accountById = async (id: string) => (await userById.get(id)) as U | undefined;
+	const accountByEmail = async (email: string) => {
+		const row = (await userByEmail.get(email)) as Record<string, unknown> | undefined;
 		return row && pick(row);
 	};
 
 	/** Makes an account. Null when the app refuses the reason. `values` are the columns the app gave it. */
-	const createAccount = (email: string, passwordHash: string, how: NewAccount) => {
+	const createAccount = async (email: string, passwordHash: string, how: NewAccount) => {
 		const values = newAccount(how);
 		if (!values) return null;
 		const id = randomUUID();
 		const names = Object.keys(values);
-		db.prepare(`INSERT INTO users (id, email, password_hash, created_at${names.map((name) => `, ${name}`).join('')}) VALUES (?, ?, ?, ?${', ?'.repeat(names.length)})`).run(
+		await db.run(`INSERT INTO users (id, email, password_hash, created_at${names.map((name) => `, ${name}`).join('')}) VALUES (?, ?, ?, ?${', ?'.repeat(names.length)})`, [
 			id,
 			email,
 			passwordHash,
 			new Date().toISOString(),
 			...names.map((name) => values[name]),
-		);
-		return { account: accountById(id)!, values };
+		]);
+		return { account: (await accountById(id))!, values };
 	};
 
-	// Failed logins per email and per client address.
+	// Failed logins per email and per client address. A try is counted before it is checked and taken back when it was
+	// right, so tries made at once cannot all be checked before the lock sees any of them.
 	const failures = limits('login.email', { max: maxFailures, windowMs: lockMinutes * 60_000 });
 	const failuresFrom = limits('login.address', { max: 30, windowMs: lockMinutes * 60_000 });
 
@@ -331,22 +385,41 @@ export function createAuth<U extends Account>(
 		return c.json({ error: 'too_many_attempts', retryAfter: wait }, 429);
 	};
 
-	// What the password step hands to the code step, in memory like the failures above.
-	const tickets = new Map<string, { userId: string; email: string; until: number }>();
-	const newTicket = (user: { id: string; email: string }) => {
-		const now = Date.now();
-		for (const [key, old] of tickets) if (old.until <= now) tickets.delete(key);
-		const ticket = randomBytes(32).toString('base64url');
-		tickets.set(hashToken(ticket), { userId: user.id, email: user.email, until: now + ticketMinutes * 60_000 });
-		return ticket;
+	/** Counts a try at a secret of the email, from the address. Seconds to wait when either has had too many, or 0. */
+	const tried = async (email: string, ip: string | null) => Math.max(await failures.hit(email), ip ? await failuresFrom.hit(ip) : 0);
+	/** The try was right: it is not held against the email or the address. */
+	const right = async (email: string, ip: string | null) => {
+		await failures.undo(email);
+		if (ip) await failuresFrom.undo(ip);
 	};
-	const revokeTickets = (userId: string) => {
-		for (const [key, entry] of tickets) if (entry.userId === userId) tickets.delete(key);
+
+	/** The answer to a refusal thrown inside a transaction; anything else is thrown on. */
+	const refusal = (c: Context, e: unknown) => {
+		if (e instanceof Refused) return c.json({ error: e.error }, e.status);
+		throw e;
 	};
-	const revokeOtherSessions = (userId: string, currentToken?: string) => {
-		if (currentToken) deleteOtherSessions.run(userId, hashToken(currentToken));
-		else deleteSessionsOf.run(userId);
-		revokeTickets(userId);
+
+	/** Sends an email, worded by the app when it has its own words for it. */
+	const mail = (message: Mail) => {
+		const failed = (e: unknown) => (links!.onError ? links!.onError(e, message) : console.error('brace-auth: an email could not be sent:', e));
+		try {
+			const { subject, text } = links!.compose?.(message) ?? defaultMail(message);
+			// not waited for: how long a mail server takes must not say whether the address has an account
+			void Promise.resolve(links!.send(message.to, subject, text)).catch(failed);
+		} catch (e) {
+			failed(e);
+		}
+	};
+
+	// What the password step hands to the code step. In the database, so the code step may reach another process.
+	const tickets = createTickets(db);
+	const ticketKind = `login:${userRealm.subject}`;
+	const newTicket = (user: { id: string; email: string }) => tickets.keep(ticketKind, user.id, user.email, ticketMinutes);
+	const revokeTickets = (userId: string) => tickets.revoke(ticketKind, userId);
+	const revokeOtherSessions = async (userId: string, currentToken?: string) => {
+		if (currentToken) await deleteOtherSessions.run(userId, hashToken(currentToken));
+		else await deleteSessionsOf.run(userId);
+		await revokeTickets(userId);
 	};
 
 	// Serialize concurrent first-run setup calls in-process before hashing so two racers don't both pay scrypt.
@@ -357,6 +430,11 @@ export function createAuth<U extends Account>(
 
 	const routes = new Hono();
 
+	routes.use(async (_c, next) => {
+		await ready;
+		await next();
+	});
+
 	if (session.refuses) {
 		routes.use(async (c, next) => {
 			if (session.refuses!(c)) return c.json({ error: 'cross_site' }, 403);
@@ -364,9 +442,9 @@ export function createAuth<U extends Account>(
 		});
 	}
 
-	routes.get('/status', (c) =>
+	routes.get('/status', async (c) =>
 		c.json({
-			setupRequired: passwordLogin && setupRequired(),
+			setupRequired: passwordLogin && (await setupRequired()),
 			...(providers?.length ? { providers } : {}),
 			...(passkeys ? { passkeys: true } : {}),
 			...(links && passwordLogin ? { passwordReset: true, ...(links.magic ? { magicLinks: true } : {}), ...(links.codes ? { emailCodes: true } : {}) } : {}),
@@ -384,20 +462,25 @@ export function createAuth<U extends Account>(
 	routes.post('/setup', async (c) => {
 		const parsed = v.safeParse(credentials, await c.req.json().catch(() => null));
 		if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
-		if (!setupRequired()) return c.json({ error: 'setup_done' }, 409);
+		if (!(await setupRequired())) return c.json({ error: 'setup_done' }, 409);
 		const refusedPassword = await weak(c, parsed.output.password, parsed.output.email);
 		if (refusedPassword) return refusedPassword;
 		const run = setupLock.then(async () => {
-			if (!setupRequired()) return c.json({ error: 'setup_done' }, 409);
+			if (!(await setupRequired())) return c.json({ error: 'setup_done' }, 409);
 			const hash = await hashPassword(parsed.output.password);
-			// Re-check and insert inside BEGIN IMMEDIATE (never held across await) to prevent cross-process TOCTOU.
-			const result = inTransaction(db, () => {
-				if (!setupRequired()) return { error: 'setup_done' as const, status: 409 as const };
-				const made = createAccount(parsed.output.email, hash, { via: 'setup' });
-				if (!made) return { error: 'refused' as const, status: 403 as const };
-				return { token: startSession(made.account.id, c), user: made.account };
-			});
-			if ('error' in result) return c.json({ error: result.error }, result.status);
+			let result: { token: string; user: U };
+			try {
+				// looked at again inside the transaction, and behind a lock, so two processes cannot both make the first account
+				result = await db.transaction(async () => {
+					await lock(db, 'setup');
+					if (!(await setupRequired())) throw new Refused('setup_done', 409);
+					const made = await createAccount(parsed.output.email, hash, { via: 'setup' });
+					if (!made) throw new Refused('refused', 403);
+					return { token: await startSession(made.account.id, c), user: made.account };
+				});
+			} catch (e) {
+				return refusal(c, e);
+			}
 			onEvent?.(c, { action: 'auth.setup', actor: result.user.email, realm, subjectId: result.user.id });
 			return c.json({ ...shown(c, result.token), user: result.user }, 201);
 		});
@@ -414,67 +497,59 @@ export function createAuth<U extends Account>(
 
 		// failures are logged too, which is what a log of logins is for
 		onEvent?.(c, { action: 'auth.login_failed', actor: email, always: true });
-		const wait = Math.max(failures.blocked(email), ip ? failuresFrom.blocked(ip) : 0);
+		const wait = await tried(email, ip);
 		if (wait) {
 			onEvent?.(c, { action: 'auth.login_failed', actor: email, details: { locked: true }, always: true });
 			return tooMany(c, wait);
 		}
-		const row = userByEmail.get(email) as (Record<string, unknown> & { id: string; email: string; password_hash: string }) | undefined;
+		const row = (await userByEmail.get(email)) as (Record<string, unknown> & { id: string; email: string; password_hash: string }) | undefined;
 		// OAuth-only accounts store password_hash = ''; fall back with || so they still take the dummy scrypt check.
 		const ok = await verifyPassword(password, row?.password_hash || (await dummyHash));
-		if (!row || !row.password_hash || !ok) {
-			failures.hit(email);
-			if (ip) failuresFrom.hit(ip);
-			return c.json({ error: 'invalid_credentials' }, 401);
-		}
+		if (!row || !row.password_hash || !ok) return c.json({ error: 'invalid_credentials' }, 401);
 		// told only to someone who knows the password
-		const out = shutOut(c, row);
+		const out = await shutOut(c, row);
 		if (out) return out;
-		if (enabled(row.id)) {
-			// the failures are kept: the right password mustn't buy more guesses at the code
+		if (await enabled(row.id)) {
+			// this try is taken back and the earlier failures are kept: the right password mustn't buy more guesses at the code
+			await right(email, ip);
 			onEvent?.(c, { action: 'auth.login_password', actor: row.email, realm, subjectId: row.id });
-			return c.json({ twoFactor: true, ticket: newTicket(row) });
+			return c.json({ twoFactor: true, ticket: await newTicket(row) });
 		}
-		failures.clear(email);
+		await failures.clear(email);
+		if (ip) await failuresFrom.undo(ip);
 		onEvent?.(c, { action: 'auth.login', actor: row.email, realm, subjectId: row.id });
-		return c.json({ ...shown(c, startSession(row.id, c)), user: pick(row) });
+		return c.json({ ...shown(c, await startSession(row.id, c)), user: pick(row) });
 	});
 
 	routes.post('/login/code', async (c) => {
 		const ip = normalizeIp(addressOf?.(c));
-		const ipWait = ip ? failuresFrom.blocked(ip) : 0;
+		const ipWait = ip ? await failuresFrom.hit(ip) : 0;
 		if (ipWait) {
 			onEvent?.(c, { action: 'auth.login_failed', actor: '', details: { step: 'code', locked: true }, always: true });
 			return tooMany(c, ipWait);
 		}
 		const body: any = await c.req.json().catch(() => null);
-		const key = hashToken(typeof body?.ticket === 'string' ? body.ticket : '');
-		const ticket = tickets.get(key);
-		const user = ticket && ticket.until > Date.now() ? (userById.get(ticket.userId) as U | undefined) : undefined;
-		if (!ticket || !user || !enabled(user.id) || banned(user.id)) {
-			if (ip) failuresFrom.hit(ip);
-			return c.json({ error: 'login_expired' }, 401);
-		}
-		onEvent?.(c, { action: 'auth.login_failed', actor: ticket.email, details: { step: 'code' }, always: true });
-		const wait = failures.blocked(ticket.email);
+		const ticket = await tickets.find(ticketKind, body?.ticket);
+		const user = ticket?.subjectId ? ((await userById.get(ticket.subjectId)) as U | undefined) : undefined;
+		if (!ticket || !user || !(await enabled(user.id)) || (await banned(user.id))) return c.json({ error: 'login_expired' }, 401);
+		const email = ticket.email ?? user.email;
+		onEvent?.(c, { action: 'auth.login_failed', actor: email, details: { step: 'code' }, always: true });
+		const wait = await failures.hit(email);
 		if (wait) return tooMany(c, wait);
-		const used = useCode(user.id, body?.code);
-		if (!used) {
-			failures.hit(ticket.email);
-			if (ip) failuresFrom.hit(ip);
-			return c.json({ error: 'invalid_code' }, 401);
-		}
-		tickets.delete(key);
-		failures.clear(ticket.email);
+		const used = await useCode(user.id, body?.code);
+		if (!used) return c.json({ error: 'invalid_code' }, 401);
+		await tickets.take(ticketKind, body.ticket);
+		await failures.clear(email);
+		if (ip) await failuresFrom.undo(ip);
 		onEvent?.(c, { action: 'auth.login', actor: user.email, realm, subjectId: user.id, details: { twoFactor: used } });
-		return c.json({ ...shown(c, startSession(user.id, c)), user });
+		return c.json({ ...shown(c, await startSession(user.id, c)), user });
 	});
 
-	routes.post('/logout', (c) => {
+	routes.post('/logout', async (c) => {
 		const token = tokenOf(c);
-		const user = token ? userForToken(token) : undefined;
+		const user = token ? await userForToken(token) : undefined;
 		if (user) onEvent?.(c, { action: 'auth.logout', actor: user.email, realm, subjectId: user.id });
-		if (token) deleteSession.run(hashToken(token));
+		if (token) await deleteSession.run(hashToken(token));
 		session.end(c);
 		return c.body(null, 204);
 	});
@@ -485,10 +560,10 @@ export function createAuth<U extends Account>(
 			if ('refused' in found) return c.json({ error: found.refused }, found.status);
 			return c.json({ user: found.user, ...me(found.user), twoFactor: { enabled: false, required: false }, outside: true });
 		}
-		const signedIn = signedInAs(c);
+		const signedIn = await signedInAs(c);
 		if (!signedIn) return c.json({ error: 'unauthorized' }, 401);
 		const { user } = signedIn;
-		return c.json({ user, ...me(user), twoFactor: { enabled: enabled(user.id), required: required() }, ...(signedIn.session.impersonatedBy ? { impersonatedBy: signedIn.session.impersonatedBy } : {}) });
+		return c.json({ user, ...me(user), twoFactor: { enabled: await enabled(user.id), required: required() }, ...(signedIn.session.impersonatedBy ? { impersonatedBy: signedIn.session.impersonatedBy } : {}) });
 	});
 
 	// Setting up two-factor login. These are mounted before the token check of the other routes,
@@ -497,64 +572,66 @@ export function createAuth<U extends Account>(
 
 	const otpSetup = (email: string, secret: Buffer) => factors.otpSetup(email, secret, issuer);
 
-	routes.get('/two-factor', (c) => {
-		const user = signedIn(c);
+	routes.get('/two-factor', async (c) => {
+		const user = await signedIn(c);
 		if (!user) return c.json({ error: 'unauthorized' }, 401);
-		const row = twoFactor(user.id);
+		const row = await twoFactor(user.id);
 		if (!row) return c.json({ error: 'unauthorized' }, 401);
+		const secret = row.totp_secret && !row.totp_enabled_at ? await factors.secret(user.id) : null;
 		return c.json({
 			enabled: !!row.totp_enabled_at,
 			enabledAt: row.totp_enabled_at,
 			backupCodes: row.backup_codes ? (JSON.parse(row.backup_codes) as string[]).length : 0,
 			required: required(),
-			setup: row.totp_secret && !row.totp_enabled_at && factors.secret(user.id) ? otpSetup(user.email, factors.secret(user.id)!) : null,
+			setup: secret ? otpSetup(user.email, secret) : null,
 		});
 	});
 
-	routes.post('/two-factor/setup', (c) => {
-		const user = signedIn(c);
-		if (!user) return c.json({ error: 'unauthorized' }, 401);
-		const denied = notTheUser(c);
+	routes.post('/two-factor/setup', async (c) => {
+		const current = await signedInAs(c);
+		if (!current) return c.json({ error: 'unauthorized' }, 401);
+		const { user } = current;
+		const denied = notTheUser(c, current.session);
 		if (denied) return denied;
-		if (enabled(user.id)) return c.json({ error: 'already_enabled' }, 409);
-		const secret = factors.begin(user.id);
+		if (await enabled(user.id)) return c.json({ error: 'already_enabled' }, 409);
+		const secret = await factors.begin(user.id);
 		onEvent?.(c, { action: 'auth.two_factor_setup', actor: user.email, realm, subjectId: user.id });
 		return c.json(otpSetup(user.email, secret));
 	});
 
 	/** A route that changes two-factor login and takes a code, under the same limit as logging in. */
-	const withCode = (path: string, action: string, wanted: 'on' | 'off', run: (c: Context, user: U) => Response, confirmFirst = false) =>
+	const withCode = (path: string, action: string, wanted: 'on' | 'off', run: (c: Context, user: U) => Promise<Response>, confirmFirst = false) =>
 		routes.post(path, async (c) => {
-			const user = signedIn(c);
+			const user = await signedIn(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
 			const body: any = await c.req.json().catch(() => null);
-			const checkState = (id: string) => {
-				const row = twoFactor(id);
+			const checkState = async (id: string) => {
+				const row = await twoFactor(id);
 				if (!row) return c.json({ error: 'unauthorized' }, 401);
 				if (wanted === 'on' && !row.totp_enabled_at) return c.json({ error: 'not_enabled' }, 409);
 				if (wanted === 'off' && row.totp_enabled_at) return c.json({ error: 'already_enabled' }, 409);
 				if (!row.totp_secret) return c.json({ error: 'no_setup' }, 409);
 				return null;
 			};
-			let current = signedIn(c);
+			let current = await signedIn(c);
 			if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
-			const invalidState = checkState(current.id);
+			const invalidState = await checkState(current.id);
 			if (invalidState) return invalidState;
 			if (confirmFirst) {
 				const denied = await confirm(c, current, body?.password);
 				if (denied) return denied;
-				current = signedIn(c);
+				current = await signedIn(c);
 				if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
-				const recheck = checkState(current.id);
+				const recheck = await checkState(current.id);
 				if (recheck) return recheck;
 			}
-			const wait = failures.blocked(current.email);
+			const wait = await failures.hit(current.email);
 			if (wait) return tooMany(c, wait);
-			if (!useCode(current.id, body?.code)) {
+			if (!(await useCode(current.id, body?.code))) {
 				onEvent?.(c, { action: 'auth.two_factor_failed', actor: current.email, realm, subjectId: current.id, always: true });
-				failures.hit(current.email);
 				return c.json({ error: 'invalid_code' }, 400);
 			}
+			await failures.undo(current.email);
 			onEvent?.(c, { action, actor: current.email, realm, subjectId: current.id });
 			return run(c, current);
 		});
@@ -563,29 +640,29 @@ export function createAuth<U extends Account>(
 		'/two-factor/enable',
 		'auth.two_factor_enable',
 		'off',
-		(c, user) => {
-			factors.turnOn(user.id);
-			const backupCodes = newBackupCodes(user.id);
-			revokeOtherSessions(user.id, tokenOf(c));
+		async (c, user) => {
+			await factors.turnOn(user.id);
+			const backupCodes = await newBackupCodes(user.id);
+			await revokeOtherSessions(user.id, tokenOf(c));
 			return c.json({ backupCodes });
 		},
 		true,
 	);
-	withCode('/two-factor/backup-codes', 'auth.backup_codes', 'on', (c, user) => c.json({ backupCodes: newBackupCodes(user.id) }));
+	withCode('/two-factor/backup-codes', 'auth.backup_codes', 'on', async (c, user) => c.json({ backupCodes: await newBackupCodes(user.id) }));
 	withCode(
 		'/two-factor/disable',
 		'auth.two_factor_disable',
 		'on',
-		(c, user) => {
-			factors.reset(user.id);
-			revokeOtherSessions(user.id, tokenOf(c));
+		async (c, user) => {
+			await factors.reset(user.id);
+			await revokeOtherSessions(user.id, tokenOf(c));
 			return c.body(null, 204);
 		},
 		true,
 	);
 
-	routes.get('/invite/:token', (c) => {
-		const invite = invites.find(c.req.param('token'));
+	routes.get('/invite/:token', async (c) => {
+		const invite = await invites.find(c.req.param('token'));
 		if (!invite) return c.json({ error: 'not_found' }, 404);
 		return c.json({ email: invite.email, ...invite.data, reset: invite.userId !== null });
 	});
@@ -596,37 +673,43 @@ export function createAuth<U extends Account>(
 		const body: any = await c.req.json().catch(() => null);
 		const parsed = v.safeParse(v.object({ password: passwordSchema }), body);
 		if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
-		const invited = isToken(token) ? invites.find(token) : undefined;
+		const invited = isToken(token) ? await invites.find(token) : undefined;
 		if (!invited) return c.json({ error: 'not_found' }, 404);
 		const refusedPassword = await weak(c, parsed.output.password, invited.email);
 		if (refusedPassword) return refusedPassword;
 		const hash = await hashPassword(parsed.output.password);
-		const result = inTransaction(db, () => {
-			// looked up again inside the transaction after hashing, so the same link can't be used twice at once
-			const invite = invites.find(token);
-			if (!invite) return { error: 'not_found' as const, status: 404 as const };
-			let user: U;
-			let values: Record<string, SqlValue> | null = null;
-			if (invite.userId) {
-				user = userById.get(invite.userId) as U;
-				if (banned(user.id)) return { error: 'banned' as const, status: 403 as const };
-				setPassword.run(hash, user.id);
-				deleteSessionsOf.run(user.id);
-				revokeTickets(user.id);
-			} else {
-				if (userByEmail.get(invite.email)) return { error: 'email_taken' as const, status: 409 as const };
-				const made = createAccount(invite.email, hash, { via: 'invite', data: invite.data });
-				if (!made) return { error: 'refused' as const, status: 403 as const };
-				user = made.account;
-				values = made.values;
-			}
-			invites.use(invite.id);
-			const isReset = invite.userId !== null;
-			return isReset && enabled(user.id)
-				? { user, values, isReset, ticket: newTicket(user) }
-				: { user, values, isReset, session: startSession(user.id, c) };
-		});
-		if ('error' in result) return c.json({ error: result.error }, result.status);
+		let result: { user: U; values: Record<string, SqlValue> | null; isReset: boolean } & ({ ticket: string } | { session: string });
+		try {
+			result = await db.transaction(async () => {
+				// looked up again after hashing and used up first, by one statement, so the same link can't be used twice at
+				// once; a refusal further on undoes that, and the link still works
+				const invite = await invites.find(token);
+				if (!invite || !(await invites.use(invite.id))) throw new Refused('not_found', 404);
+				let user: U;
+				let values: Record<string, SqlValue> | null = null;
+				if (invite.userId) {
+					const found = (await userById.get(invite.userId)) as U | undefined;
+					if (!found) throw new Refused('not_found', 404);
+					user = found;
+					if (await banned(user.id)) throw new Refused('banned', 403);
+					await setPassword.run(hash, user.id);
+					await deleteSessionsOf.run(user.id);
+					await revokeTickets(user.id);
+				} else {
+					if (await userByEmail.get(invite.email)) throw new Refused('email_taken', 409);
+					const made = await createAccount(invite.email, hash, { via: 'invite', data: invite.data });
+					if (!made) throw new Refused('refused', 403);
+					user = made.account;
+					values = made.values;
+				}
+				const isReset = invite.userId !== null;
+				return isReset && (await enabled(user.id))
+					? { user, values, isReset, ticket: await newTicket(user) }
+					: { user, values, isReset, session: await startSession(user.id, c) };
+			});
+		} catch (e) {
+			return refusal(c, e);
+		}
 		onEvent?.(c, {
 			action: result.isReset ? 'user.password_reset' : 'user.join',
 			actor: result.user.email,
@@ -644,7 +727,7 @@ export function createAuth<U extends Account>(
 	if (links && passwordLogin) {
 		const perEmail = limits('link.email', { max: 5, windowMs: 3_600_000 });
 		const perAddress = limits('link.address', { max: 20, windowMs: 3_600_000 });
-		const sendLink = (kind: 'reset' | 'magic', path: string, subject: string, intro: string) =>
+		const sendLink = (kind: 'reset' | 'magic', path: string) =>
 			routes.post(`/${path}`, async (c) => {
 				if (kind === 'magic' && !links.magic) return c.json({ error: 'not_found' }, 404);
 				const body: any = await c.req.json().catch(() => null);
@@ -652,18 +735,18 @@ export function createAuth<U extends Account>(
 				if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 				const { email } = parsed.output;
 				const ip = normalizeIp(addressOf?.(c));
-				const wait = Math.max(perEmail.hit(`${kind}:${email}`), ip ? perAddress.hit(`${kind}:${ip}`) : 0);
+				const wait = Math.max(await perEmail.hit(`${kind}:${email}`), ip ? await perAddress.hit(`${kind}:${ip}`) : 0);
 				if (wait) return tooMany(c, wait);
-				const user = accountByEmail(email);
+				const user = await accountByEmail(email);
 				if (user) {
-					const token = links.tokens.issue(kind, userRealm.subject, user.id, user.email);
-					links.send(user.email, subject, `${intro}\n\n${links.url(kind, token)}\n`);
+					const token = await links.tokens.issue(kind, userRealm.subject, user.id, user.email);
+					mail({ kind, to: user.email, url: links.url(kind, token) });
 				}
 				onEvent?.(c, { action: 'auth.link_requested', actor: email, details: { kind }, always: true });
 				return c.json({ ok: true }, 202);
 			});
-		sendLink('reset', 'password-reset', 'Reset your password', 'Somebody asked to reset the password of this account. The link works once, for 30 minutes. If it was not you, ignore this email.');
-		sendLink('magic', 'magic-link', 'Your sign-in link', 'Open this link to sign in. It works once, for 15 minutes. If it was not you, ignore this email.');
+		sendLink('reset', 'password-reset');
+		sendLink('magic', 'magic-link');
 
 		routes.post('/password-reset/confirm', async (c) => {
 			const body: any = await c.req.json().catch(() => null);
@@ -671,24 +754,24 @@ export function createAuth<U extends Account>(
 			if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 			const token = (body as { token?: unknown } | null)?.token;
 			if (!isToken(token)) return c.json({ error: 'not_found' }, 404);
-			const asked = links.tokens.find(token, 'reset');
+			const asked = await links.tokens.find(token, 'reset');
 			if (asked?.subject !== userRealm.subject) return c.json({ error: 'not_found' }, 404);
 			const refusedPassword = await weak(c, parsed.output.password, asked.email);
 			if (refusedPassword) return refusedPassword;
 			const hash = await hashPassword(parsed.output.password);
-			const user = inTransaction(db, () => {
+			const user = await db.transaction(async () => {
 				// used up inside the transaction after hashing, by one statement, so the same link can't be used twice at once
-				const used = links.tokens.consume(token, 'reset');
-				const found = used?.subject === userRealm.subject ? (userById.get(used.subject_id) as U | undefined) : undefined;
+				const used = await links.tokens.consume(token, 'reset');
+				const found = used?.subject === userRealm.subject ? ((await userById.get(used.subject_id)) as U | undefined) : undefined;
 				if (!found) return undefined;
-				setPassword.run(hash, found.id);
-				deleteSessionsOf.run(found.id);
-				revokeTickets(found.id);
+				await setPassword.run(hash, found.id);
+				await deleteSessionsOf.run(found.id);
+				await revokeTickets(found.id);
 				// a passkey added by whoever held a session must not outlive the reset
-				db.prepare(`DELETE FROM ${userRealm.passkeys} WHERE ${userRealm.idColumn} = ?`).run(found.id);
+				await deletePasskeysOf.run(found.id);
 				// nor a key made by them
-				keys.revokeAll(found.id);
-				links.tokens.revoke(userRealm.subject, found.id);
+				await keys.revokeAll(found.id);
+				await links.tokens.revoke(userRealm.subject, found.id);
 				return found;
 			});
 			if (!user) return c.json({ error: 'not_found' }, 404);
@@ -698,23 +781,23 @@ export function createAuth<U extends Account>(
 		});
 
 		/** Ends a sign-in that the person's mailbox vouched for. It replaces the password, not the second step. */
-		const signedInByEmail = (c: Context, user: U, details: Record<string, unknown>) => {
-			const out = shutOut(c, user);
+		const signedInByEmail = async (c: Context, user: U, details: Record<string, unknown>) => {
+			const out = await shutOut(c, user);
 			if (out) return out;
-			if (enabled(user.id)) {
+			if (await enabled(user.id)) {
 				onEvent?.(c, { action: 'auth.login_password', actor: user.email, realm, subjectId: user.id, details });
-				return c.json({ twoFactor: true, ticket: newTicket(user) });
+				return c.json({ twoFactor: true, ticket: await newTicket(user) });
 			}
-			failures.clear(user.email);
+			await failures.clear(user.email);
 			onEvent?.(c, { action: 'auth.login', actor: user.email, realm, subjectId: user.id, details });
-			return c.json({ ...shown(c, startSession(user.id, c)), user });
+			return c.json({ ...shown(c, await startSession(user.id, c)), user });
 		};
 		routes.post('/magic-link/confirm', async (c) => {
 			if (!links.magic) return c.json({ error: 'not_found' }, 404);
 			const body: any = await c.req.json().catch(() => null);
 			// only a token the library made: a sign-in code is in the same table, and is not to be guessed at here
-			const used = isToken(body?.token) ? links.tokens.consume(body.token, 'magic') : undefined;
-			const user = used?.subject === userRealm.subject ? (userById.get(used.subject_id) as U | undefined) : undefined;
+			const used = isToken(body?.token) ? await links.tokens.consume(body.token, 'magic') : undefined;
+			const user = used?.subject === userRealm.subject ? ((await userById.get(used.subject_id)) as U | undefined) : undefined;
 			if (!user) return c.json({ error: 'not_found' }, 404);
 			return signedInByEmail(c, user, { magicLink: true });
 		});
@@ -728,13 +811,13 @@ export function createAuth<U extends Account>(
 				if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 				const { email } = parsed.output;
 				const ip = normalizeIp(addressOf?.(c));
-				const wait = Math.max(perEmail.hit(`code:${email}`), ip ? perAddress.hit(`code:${ip}`) : 0);
+				const wait = Math.max(await perEmail.hit(`code:${email}`), ip ? await perAddress.hit(`code:${ip}`) : 0);
 				if (wait) return tooMany(c, wait);
-				const user = accountByEmail(email);
+				const user = await accountByEmail(email);
 				if (user) {
 					const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-					links.tokens.issue('magic', userRealm.subject, user.id, user.email, 'code', codeToken(user.email, code));
-					links.send(user.email, 'Your sign-in code', `Your sign-in code is ${code}. It works once, for 15 minutes. If it was not you, ignore this email.\n`);
+					await links.tokens.issue('magic', userRealm.subject, user.id, user.email, 'code', codeToken(user.email, code));
+					mail({ kind: 'code', to: user.email, code });
 				}
 				onEvent?.(c, { action: 'auth.link_requested', actor: email, details: { kind: 'code' }, always: true });
 				return c.json({ ok: true }, 202);
@@ -746,50 +829,49 @@ export function createAuth<U extends Account>(
 				const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase().slice(0, 254) : '';
 				const code = typeof body?.code === 'string' ? body.code.replace(/\s/g, '') : '';
 				const ip = normalizeIp(addressOf?.(c));
-				const wait = Math.max(failures.blocked(email), ip ? failuresFrom.blocked(ip) : 0);
+				const wait = await tried(email, ip);
 				if (wait) return tooMany(c, wait);
-				const used = /^\d{6}$/.test(code) ? links.tokens.consume(codeToken(email, code), 'magic') : undefined;
-				const user = used?.subject === userRealm.subject ? (userById.get(used.subject_id) as U | undefined) : undefined;
+				const used = /^\d{6}$/.test(code) ? await links.tokens.consume(codeToken(email, code), 'magic') : undefined;
+				const user = used?.subject === userRealm.subject ? ((await userById.get(used.subject_id)) as U | undefined) : undefined;
 				if (!user) {
-					failures.hit(email);
-					if (ip) failuresFrom.hit(ip);
 					onEvent?.(c, { action: 'auth.login_failed', actor: email, details: { step: 'email_code' }, always: true });
 					return c.json({ error: 'invalid_code' }, 401);
 				}
+				await right(email, ip);
 				return signedInByEmail(c, user, { emailCode: true });
 			});
 		}
 	}
 
-	/** An admin requires two-factor login and this user hasn't turned it on. */
 	// The account page: the sessions that are open, and ending them.
-	const sessionList = (userId: string) => (sessionsOfUser.all(userId, new Date().toISOString()) as Record<string, unknown>[]).map(toSession);
-	const revokeSession = (id: string, userId?: string) => deleteSessionById.run(id, userId ?? null, userId ?? null).changes > 0;
+	const sessionList = async (userId: string) => ((await sessionsOfUser.all(userId, new Date().toISOString())) as Record<string, unknown>[]).map(toSession);
+	const revokeSession = async (id: string, userId?: string) => (userId ? await deleteSessionOf.run(id, userId) : await deleteSessionById.run(id)).changes > 0;
 
-	routes.get('/sessions', (c) => {
-		const current = sessionOf(c);
+	routes.get('/sessions', async (c) => {
+		const current = await sessionOf(c);
 		if (!current) return c.json({ error: 'unauthorized' }, 401);
-		return c.json(sessionList(current.userId).map(({ userId: _owner, ...rest }) => ({ ...rest, current: rest.id === current.id })));
+		return c.json((await sessionList(current.userId)).map(({ userId: _owner, ...rest }) => ({ ...rest, current: rest.id === current.id })));
 	});
 
-	routes.delete('/sessions', (c) => {
-		const user = userOf(c);
-		if (!user) return c.json({ error: 'unauthorized' }, 401);
-		const denied = notTheUser(c);
+	routes.delete('/sessions', async (c) => {
+		const current = await signedInAs(c);
+		if (!current) return c.json({ error: 'unauthorized' }, 401);
+		const { user } = current;
+		const denied = notTheUser(c, current.session);
 		if (denied) return denied;
-		revokeOtherSessions(user.id, tokenOf(c));
+		await revokeOtherSessions(user.id, tokenOf(c));
 		onEvent?.(c, { action: 'auth.sessions_revoked', actor: user.email, realm, subjectId: user.id });
 		return c.body(null, 204);
 	});
 
-	routes.delete('/sessions/:id', (c) => {
-		const user = userOf(c);
-		const current = sessionOf(c);
-		if (!user || !current) return c.json({ error: 'unauthorized' }, 401);
+	routes.delete('/sessions/:id', async (c) => {
+		const signedIn = await signedInAs(c);
+		if (!signedIn) return c.json({ error: 'unauthorized' }, 401);
+		const { user, session: current } = signedIn;
 		const id = c.req.param('id');
 		// an admin signed in as the user may end that session of their own, and no other
 		if (current.impersonatedBy && id !== current.id) return c.json({ error: 'impersonating' }, 403);
-		if (!revokeSession(id, user.id)) return c.json({ error: 'not_found' }, 404);
+		if (!(await revokeSession(id, user.id))) return c.json({ error: 'not_found' }, 404);
 		if (id === current.id) session.end(c);
 		onEvent?.(c, { action: 'auth.session_revoked', actor: user.email, realm, subjectId: user.id });
 		return c.body(null, 204);
@@ -798,7 +880,7 @@ export function createAuth<U extends Account>(
 	// A new password while signed in. An account without one, made by a provider, gets its first this way.
 	if (passwordLogin) {
 		routes.post('/password', async (c) => {
-			const user = userOf(c);
+			const user = await userOf(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
 			const body: any = await c.req.json().catch(() => null);
 			const parsed = v.safeParse(v.object({ newPassword: passwordSchema }), body);
@@ -808,13 +890,13 @@ export function createAuth<U extends Account>(
 			const refusedPassword = await weak(c, parsed.output.newPassword, user.email);
 			if (refusedPassword) return refusedPassword;
 			const hash = await hashPassword(parsed.output.newPassword);
-			const current = userOf(c);
+			const current = await userOf(c);
 			if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
-			setPassword.run(hash, current.id);
+			await setPassword.run(hash, current.id);
 			// whoever else was signed in, and any link that was on its way, is out
-			revokeOtherSessions(current.id, tokenOf(c));
-			links?.tokens.revoke(userRealm.subject, current.id);
-			failures.clear(current.email);
+			await revokeOtherSessions(current.id, tokenOf(c));
+			await links?.tokens.revoke(userRealm.subject, current.id);
+			await failures.clear(current.email);
 			onEvent?.(c, { action: 'auth.password_change', actor: current.email, realm, subjectId: current.id });
 			return c.body(null, 204);
 		});
@@ -824,20 +906,20 @@ export function createAuth<U extends Account>(
 	if (links && changeEmail) {
 		const perEmail = limits('email.account', { max: 5, windowMs: 3_600_000 });
 		routes.post('/email', async (c) => {
-			const user = userOf(c);
+			const user = await userOf(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
 			const body: any = await c.req.json().catch(() => null);
 			const parsed = v.safeParse(v.object({ email: emailSchema }), body);
 			if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 			const denied = await confirm(c, user, body?.password);
 			if (denied) return denied;
-			const wait = perEmail.hit(user.id);
+			const wait = await perEmail.hit(user.id);
 			if (wait) return tooMany(c, wait);
 			const { email } = parsed.output;
 			// the same answer whether or not the address is someone's, so it tells nobody who has an account
-			if (!userByEmail.get(email)) {
-				const token = links.tokens.issue('verify', userRealm.subject, user.id, email, 'email');
-				links.send(email, 'Confirm your new email address', `Open this link to make this the email address of your account. It works once, for 24 hours. If it was not you, ignore this email.\n\n${links.url('email', token)}\n`);
+			if (!(await userByEmail.get(email))) {
+				const token = await links.tokens.issue('verify', userRealm.subject, user.id, email, 'email');
+				mail({ kind: 'email', to: email, url: links.url('email', token) });
 			}
 			onEvent?.(c, { action: 'auth.email_change_requested', actor: user.email, realm, subjectId: user.id });
 			return c.json({ ok: true }, 202);
@@ -846,51 +928,59 @@ export function createAuth<U extends Account>(
 		routes.post('/email/confirm', async (c) => {
 			const body: any = await c.req.json().catch(() => null);
 			const token = body?.token;
-			if (!isToken(token) || links.tokens.find(token, 'verify')?.extra !== 'email') return c.json({ error: 'not_found' }, 404);
-			const result = inTransaction(db, () => {
-				const used = links.tokens.consume(token, 'verify');
-				const user = used?.extra === 'email' && used.subject === userRealm.subject ? (userById.get(used.subject_id) as U | undefined) : undefined;
-				if (!used || !user) return { error: 'not_found' as const, status: 404 as const };
-				if (userByEmail.get(used.email)) return { error: 'email_taken' as const, status: 409 as const };
-				setEmail.run(used.email, user.id);
-				// a reset or sign-in link sent to the old address must not work for the new one
-				links.tokens.revoke(userRealm.subject, user.id);
-				return { was: user.email, user: accountById(user.id)! };
-			});
-			if ('error' in result) return c.json({ error: result.error }, result.status);
-			links.send(result.was, 'Your email address was changed', `The email address of your account is now ${result.user.email}. If it was not you, reset your password and get in touch.\n`);
+			if (!isToken(token) || (await links.tokens.find(token, 'verify'))?.extra !== 'email') return c.json({ error: 'not_found' }, 404);
+			let result: { was: string; user: U };
+			try {
+				result = await db.transaction(async () => {
+					const used = await links.tokens.consume(token, 'verify');
+					const user = used?.extra === 'email' && used.subject === userRealm.subject ? ((await userById.get(used.subject_id)) as U | undefined) : undefined;
+					if (!used || !user) throw new Refused('not_found', 404);
+					if (await userByEmail.get(used.email)) return { taken: true as const };
+					await setEmail.run(used.email, user.id);
+					// a reset or sign-in link sent to the old address must not work for the new one
+					await links.tokens.revoke(userRealm.subject, user.id);
+					return { was: user.email, user: (await accountById(user.id))! };
+				}).then((done) => {
+					// the link is used up all the same
+					if ('taken' in done) throw new Refused('email_taken', 409);
+					return done;
+				});
+			} catch (e) {
+				return refusal(c, e);
+			}
+			mail({ kind: 'email_changed', to: result.was, email: result.user.email });
 			onEvent?.(c, { action: 'auth.email_change', actor: result.user.email, realm, subjectId: result.user.id, details: { was: result.was } });
 			return c.json({ ok: true, user: result.user });
 		});
 	}
 
 	/** Deletes an account and everything of it the library keeps, in the caller's transaction when there is one. */
-	const removeAccount = (userId: string) => {
-		const gone = inTransaction(db, () => {
-			deleteSessionsOf.run(userId);
-			deleteImpersonations.run(userId);
-			db.prepare(`DELETE FROM ${userRealm.passkeys} WHERE ${userRealm.idColumn} = ?`).run(userId);
-			db.prepare('DELETE FROM identities WHERE owner = ? AND owner_id = ?').run(userRealm.subject, userId);
-			db.prepare('DELETE FROM auth_tokens WHERE subject = ? AND subject_id = ?').run(userRealm.subject, userId);
-			db.prepare('DELETE FROM invites WHERE user_id = ?').run(userId);
-			keys.revokeAll(userId);
-			return db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes > 0;
+	const removeAccount = async (userId: string) => {
+		const gone = await db.transaction(async () => {
+			await deleteSessionsOf.run(userId);
+			await deleteImpersonations.run(userId);
+			await deletePasskeysOf.run(userId);
+			await db.run('DELETE FROM identities WHERE owner = ? AND owner_id = ?', [userRealm.subject, userId]);
+			await db.run('DELETE FROM auth_tokens WHERE subject = ? AND subject_id = ?', [userRealm.subject, userId]);
+			await db.run('DELETE FROM invites WHERE user_id = ?', [userId]);
+			await keys.revokeAll(userId);
+			await revokeTickets(userId);
+			return (await db.run('DELETE FROM users WHERE id = ?', [userId])).changes > 0;
 		});
-		revokeTickets(userId);
 		return gone;
 	};
 
 	if (mayDeleteAccount) {
 		routes.post('/account/delete', async (c) => {
-			const user = userOf(c);
+			const user = await userOf(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
 			const body: any = await c.req.json().catch(() => null);
 			const denied = await confirm(c, user, body?.password);
 			if (denied) return denied;
-			const current = userOf(c);
+			const current = await userOf(c);
 			if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
 			if (!(await mayDeleteAccount(current))) return c.json({ error: 'refused' }, 403);
-			removeAccount(current.id);
+			await removeAccount(current.id);
 			session.end(c);
 			onEvent?.(c, { action: 'user.delete', actor: current.email, realm, subjectId: current.id });
 			return c.body(null, 204);
@@ -903,14 +993,20 @@ export function createAuth<U extends Account>(
 		const perEmail = limits('signup.email', { max: 5, windowMs: 3_600_000 });
 		const perAddress = limits('signup.address', { max: 20, windowMs: 3_600_000 });
 		const trap = signUpOptions.honeypot ?? 'website';
-		const make = (c: Context, email: string, hash: string) => {
-			const result = inTransaction(db, () => {
-				if (userByEmail.get(email)) return { error: 'email_taken' as const, status: 409 as const };
-				const made = createAccount(email, hash, { via: 'signup' });
-				if (!made) return { error: 'refused' as const, status: 403 as const };
-				return { token: startSession(made.account.id, c), ...made };
-			});
-			if ('error' in result) return c.json({ error: result.error }, result.status);
+		const make = async (c: Context, email: string, hash: string) => {
+			let result: { token: string; account: U; values: Record<string, SqlValue> };
+			try {
+				result = await db.transaction(async () => {
+					if (await userByEmail.get(email)) throw new Refused('email_taken', 409);
+					const made = await createAccount(email, hash, { via: 'signup' });
+					if (!made) throw new Refused('refused', 403);
+					return { token: await startSession(made.account.id, c), ...made };
+				});
+			} catch (e) {
+				// two at once for one address: the database let one of them in
+				if (!(e instanceof Refused) && (await userByEmail.get(email))) return c.json({ error: 'email_taken' }, 409);
+				return refusal(c, e);
+			}
 			onEvent?.(c, { action: 'user.signup', actor: result.account.email, realm, subjectId: result.account.id, details: result.values });
 			return c.json({ ...shown(c, result.token), user: result.account }, 201);
 		};
@@ -920,10 +1016,10 @@ export function createAuth<U extends Account>(
 			const parsed = v.safeParse(credentials, body);
 			if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 			// the first account is the owner's, made at /setup: a visitor must not get there first and close it
-			if (setupRequired()) return c.json({ error: 'setup_required' }, 409);
+			if (await setupRequired()) return c.json({ error: 'setup_required' }, 409);
 			const { email, password } = parsed.output;
 			const ip = normalizeIp(addressOf?.(c));
-			const wait = Math.max(perEmail.hit(email), ip ? perAddress.hit(ip) : 0);
+			const wait = Math.max(await perEmail.hit(email), ip ? await perAddress.hit(ip) : 0);
 			if (wait) return tooMany(c, wait);
 			// a field people never see was filled: a bot. With verification it is told what everyone is told.
 			if (typeof body?.[trap] === 'string' && body[trap] !== '') {
@@ -935,10 +1031,10 @@ export function createAuth<U extends Account>(
 			// hashed whether or not the address has an account, so both take as long
 			const hash = await hashPassword(password);
 			if (!verifySignUp) return make(c, email, hash);
-			if (!userByEmail.get(email)) {
+			if (!(await userByEmail.get(email))) {
 				// each request has its own link, so a later one for the same address cannot put its password in place of this one
-				const token = links!.tokens.issue('verify', userRealm.subject, `signup:${email}:${randomUUID()}`, email, JSON.stringify({ signUp: hash }));
-				links!.send(email, 'Confirm your email address', `Open this link to finish making your account. It works once, for 24 hours. If it was not you, ignore this email.\n\n${links!.url('verify', token)}\n`);
+				const token = await links!.tokens.issue('verify', userRealm.subject, `signup:${randomUUID()}`, email, JSON.stringify({ signUp: hash }));
+				mail({ kind: 'verify', to: email, url: links!.url('verify', token) });
 			}
 			onEvent?.(c, { action: 'auth.signup_requested', actor: email, always: true });
 			return c.json({ ok: true }, 202);
@@ -948,7 +1044,7 @@ export function createAuth<U extends Account>(
 			routes.post('/signup/confirm', async (c) => {
 				const body: any = await c.req.json().catch(() => null);
 				const token = body?.token;
-				const waiting = isToken(token) ? links!.tokens.find(token, 'verify') : undefined;
+				const waiting = isToken(token) ? await links!.tokens.find(token, 'verify') : undefined;
 				if (!waiting || !waiting.subject_id.startsWith('signup:')) return c.json({ error: 'not_found' }, 404);
 				let hash: unknown;
 				try {
@@ -957,105 +1053,103 @@ export function createAuth<U extends Account>(
 				if (typeof hash !== 'string') return c.json({ error: 'not_found' }, 404);
 				// The password again, so the link alone makes nothing: whoever opens a link they did not ask for
 				// cannot make an account that someone else has the password of.
-				const wait = failures.blocked(waiting.email);
+				const wait = await failures.hit(waiting.email);
 				if (wait) return tooMany(c, wait);
-				if (!(await verifyPassword(typeof body?.password === 'string' ? body.password : '', hash))) {
-					failures.hit(waiting.email);
-					return c.json({ error: 'invalid_credentials' }, 401);
-				}
-				if (!links!.tokens.consume(token, 'verify')) return c.json({ error: 'not_found' }, 404);
-				failures.clear(waiting.email);
+				if (!(await verifyPassword(typeof body?.password === 'string' ? body.password : '', hash))) return c.json({ error: 'invalid_credentials' }, 401);
+				if (!(await links!.tokens.consume(token, 'verify'))) return c.json({ error: 'not_found' }, 404);
+				await failures.clear(waiting.email);
 				return make(c, waiting.email, hash);
 			});
 		}
 	}
 
 	// API keys, for programs that call the app in a user's name.
-	const userForApiKey = (key: unknown) => {
-		const record = keys.verify(key);
-		const user = record && !banned(record.userId) ? accountById(record.userId) : undefined;
+	const userForApiKey = async (key: unknown) => {
+		const record = await keys.verify(key);
+		const user = record && !(await banned(record.userId)) ? await accountById(record.userId) : undefined;
 		return user && record ? { user, key: record } : undefined;
 	};
 
 	if (apiKeyRoutes) {
-		routes.get('/api-keys', (c) => {
-			const user = userOf(c);
+		routes.get('/api-keys', async (c) => {
+			const user = await userOf(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
-			return c.json(keys.list(user.id).map(({ userId: _owner, ...rest }) => rest));
+			return c.json((await keys.list(user.id)).map(({ userId: _owner, ...rest }) => rest));
 		});
 
 		routes.post('/api-keys', async (c) => {
-			const user = userOf(c);
+			const user = await userOf(c);
 			if (!user) return c.json({ error: 'unauthorized' }, 401);
 			const body: any = await c.req.json().catch(() => null);
 			const parsed = v.safeParse(v.object({ name: v.pipe(v.string('Required'), v.trim(), v.minLength(1, 'Required'), v.maxLength(60)), days: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(3650))) }), body);
 			if (!parsed.success) return c.json({ error: 'invalid', issues: v.flatten(parsed.issues).nested }, 400);
 			const denied = await confirm(c, user, body?.password);
 			if (denied) return denied;
-			const current = userOf(c);
+			const current = await userOf(c);
 			if (!current || current.id !== user.id) return c.json({ error: 'unauthorized' }, 401);
-			const { key, record } = keys.issue(current.id, parsed.output.name, { days: parsed.output.days });
+			const { key, record } = await keys.issue(current.id, parsed.output.name, { days: parsed.output.days });
 			onEvent?.(c, { action: 'auth.api_key_added', actor: current.email, realm, subjectId: current.id, details: { name: record.name } });
 			const { userId: _owner, ...rest } = record;
 			return c.json({ ...rest, key }, 201);
 		});
 
-		routes.delete('/api-keys/:id', (c) => {
-			const user = userOf(c);
-			if (!user) return c.json({ error: 'unauthorized' }, 401);
-			const denied = notTheUser(c);
+		routes.delete('/api-keys/:id', async (c) => {
+			const current = await signedInAs(c);
+			if (!current) return c.json({ error: 'unauthorized' }, 401);
+			const { user } = current;
+			const denied = notTheUser(c, current.session);
 			if (denied) return denied;
-			if (!keys.revoke(c.req.param('id'), user.id)) return c.json({ error: 'not_found' }, 404);
+			if (!(await keys.revoke(c.req.param('id'), user.id))) return c.json({ error: 'not_found' }, 404);
 			onEvent?.(c, { action: 'auth.api_key_removed', actor: user.email, realm, subjectId: user.id });
 			return c.body(null, 204);
 		});
 	}
 
 	// What an admin of the app does to other accounts. Who is an admin is the app's to say, so these are not routes.
-	const ban = (userId: string, reason?: string) => {
-		const done = setBan.run(new Date().toISOString(), reason ?? null, userId).changes > 0;
+	const ban = async (userId: string, reason?: string) => {
+		const done = (await setBan.run(new Date().toISOString(), reason ?? null, userId)).changes > 0;
 		if (done) {
-			revokeOtherSessions(userId);
+			await revokeOtherSessions(userId);
 			// and the sessions it began as other users
-			deleteImpersonations.run(userId);
+			await deleteImpersonations.run(userId);
 		}
 		return done;
 	};
-	const unban = (userId: string) => setBan.run(null, null, userId).changes > 0;
-	const impersonate = (c: Context, admin: U, userId: string, { minutes = 60 }: { minutes?: number } = {}) => {
-		const user = accountById(userId);
-		if (!user || banned(userId)) return null;
-		const token = startSession(userId, c, { impersonatedBy: admin.id, minutes });
+	const unban = async (userId: string) => (await setBan.run(null, null, userId)).changes > 0;
+	const impersonate = async (c: Context, admin: U, userId: string, { minutes = 60 }: { minutes?: number } = {}) => {
+		const user = await accountById(userId);
+		if (!user || (await banned(userId))) return null;
+		const token = await startSession(userId, c, { impersonatedBy: admin.id, minutes });
 		onEvent?.(c, { action: 'auth.impersonate', actor: admin.email, realm, subjectId: user.id, details: { minutes } });
 		return { token, user, expiresAt: new Date(Date.now() + minutes * 60_000).toISOString() };
 	};
-	const mustSetUpTwoFactor = (userId: string) => required() && !enabled(userId);
+	const mustSetUpTwoFactor = async (userId: string) => required() && !(await enabled(userId));
 
 	/** Finishes a sign-in that someone else vouched for, as a provider does: the code step when it is on, else a session. A passkey that checked the person already is two factors, so it skips the code. */
-	const signIn = (c: Context, user: U, via: string, skipCode = false) => {
-		const out = shutOut(c, user);
+	const signIn = async (c: Context, user: U, via: string, skipCode = false) => {
+		const out = await shutOut(c, user);
 		if (out) return out;
-		if (enabled(user.id) && !skipCode) {
+		if (!skipCode && (await enabled(user.id))) {
 			onEvent?.(c, { action: 'auth.login_password', actor: user.email, realm, subjectId: user.id, details: { via } });
-			return c.json({ twoFactor: true, ticket: newTicket(user) });
+			return c.json({ twoFactor: true, ticket: await newTicket(user) });
 		}
 		onEvent?.(c, { action: 'auth.login', actor: user.email, realm, subjectId: user.id, details: { via } });
-		return c.json({ ...shown(c, startSession(user.id, c)), user });
+		return c.json({ ...shown(c, await startSession(user.id, c)), user });
 	};
 
 	/** The user a ticket of the code step is for; undefined when it is unknown or expired, or two-factor login is off. */
-	const ticketUser = (ticket: unknown) => {
-		const found = tickets.get(hashToken(typeof ticket === 'string' ? ticket : ''));
-		const user = found && found.until > Date.now() ? (userById.get(found.userId) as U | undefined) : undefined;
-		return user && enabled(user.id) && !banned(user.id) ? user : undefined;
+	const ticketUser = async (ticket: unknown) => {
+		const found = await tickets.find(ticketKind, ticket);
+		const user = found?.subjectId ? ((await userById.get(found.subjectId)) as U | undefined) : undefined;
+		return user && (await enabled(user.id)) && !(await banned(user.id)) ? user : undefined;
 	};
 
 	/** Ends the code step with something done elsewhere, such as a passkey, which asks for the person's PIN or finger. */
-	const finishTicket = (c: Context, ticket: string, user: U, via: string) => {
-		tickets.delete(hashToken(ticket));
-		failures.clear(user.email);
+	const finishTicket = async (c: Context, ticket: string, user: U, via: string) => {
+		await tickets.take(ticketKind, ticket);
+		await failures.clear(user.email);
 		onEvent?.(c, { action: 'auth.login', actor: user.email, realm, subjectId: user.id, details: { twoFactor: via } });
-		return c.json({ ...shown(c, startSession(user.id, c)), user });
+		return c.json({ ...shown(c, await startSession(user.id, c)), user });
 	};
 
 	/**
@@ -1064,19 +1158,19 @@ export function createAuth<U extends Account>(
 	 * minutes. Null when it is proved, else the answer to send.
 	 */
 	const confirm = async (c: Context, user: U, password: unknown): Promise<Response | null> => {
-		const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id) as { password_hash: string } | undefined;
-		const current = sessionOf(c);
+		const row = (await passwordHashOf.get(user.id)) as { password_hash: string } | undefined;
+		const current = await sessionOf(c);
 		if (!row || !current || current.userId !== user.id) return c.json({ error: 'unauthorized' }, 401);
 		// an admin signed in as the user is not the user
 		if (current.impersonatedBy) return c.json({ error: 'impersonating' }, 403);
 		if (row.password_hash) {
-			const wait = failures.blocked(user.email);
+			const wait = await failures.hit(user.email);
 			if (wait) return tooMany(c, wait);
 			if (!(await verifyPassword(typeof password === 'string' ? password : '', row.password_hash))) {
-				failures.hit(user.email);
 				onEvent?.(c, { action: 'auth.login_failed', actor: user.email, details: { step: 'confirm' }, always: true });
 				return c.json({ error: 'invalid_credentials' }, 401);
 			}
+			await failures.undo(user.email);
 			return null;
 		}
 		// a session with no start on record is from before the column was there, so it is old
@@ -1086,6 +1180,7 @@ export function createAuth<U extends Account>(
 
 	return {
 		routes,
+		ready,
 		userForToken,
 		userOf,
 		tokenOf,

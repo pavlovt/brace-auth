@@ -4,10 +4,10 @@ What an admin of your app does to other people's accounts. Who is an admin is yo
 functions of `auth`, not routes: call them from routes of your own, behind your own check.
 
 ```ts
-app.post('/admin/users/:id/ban', (c) => {
-  const admin = auth.userOf(c);
+app.post('/admin/users/:id/ban', async (c) => {
+  const admin = await auth.userOf(c);
   if (admin?.role !== 'admin') return c.json({ error: 'forbidden' }, 403);
-  auth.ban(c.req.param('id'), 'spam');
+  await auth.ban(c.req.param('id'), 'spam');
   return c.body(null, 204);
 });
 ```
@@ -43,10 +43,10 @@ Do the last when you change what an account may do, such as its role.
 `impersonate` makes a short session as another user, to see what they see:
 
 ```ts
-app.post('/admin/users/:id/impersonate', (c) => {
-  const admin = auth.userOf(c);
+app.post('/admin/users/:id/impersonate', async (c) => {
+  const admin = await auth.userOf(c);
   if (admin?.role !== 'admin') return c.json({ error: 'forbidden' }, 403);
-  const made = auth.impersonate(c, admin, c.req.param('id'), { minutes: 30 });
+  const made = await auth.impersonate(c, admin, c.req.param('id'), { minutes: 30 });
   return made ? c.json(made) : c.json({ error: 'not_found' }, 404);
 });
 ```
