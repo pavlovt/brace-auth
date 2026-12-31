@@ -1,0 +1,23 @@
+# brace-auth
+
+> Sign-in for Hono apps on SQLite, Postgres or MySQL: passwords, sign-up, two-factor login, invites, password reset, magic links, passkeys, sign-in with providers and API keys. Your app keeps its roles, permissions and mail; the library keeps the accounts, sessions and the checks.
+
+## brace-auth
+
+- [Overview](https://pavlovt.github.io/brace-auth/index.md): Sign-in for Hono apps on SQLite, Postgres or MySQL: passwords, sign-up, two-factor login, invites, password reset, magic links, passkeys, sign-in with providers and API keys.
+- [Getting started](https://pavlovt.github.io/brace-auth/guide/getting-started.md): This page installs brace-auth, mounts it in a Hono app, and signs in for the first time with curl.
+- [Database](https://pavlovt.github.io/brace-auth/guide/database.md): brace-auth keeps its accounts, sessions and tokens in your database: SQLite, Postgres or MySQL.
+- [Sessions](https://pavlovt.github.io/brace-auth/guide/sessions.md): A login gives back a random token.
+- [Accounts](https://pavlovt.github.io/brace-auth/guide/accounts.md): What people do with their own account: make one, change its password or its email, and delete it.
+- [Two-factor](https://pavlovt.github.io/brace-auth/guide/two-factor.md): A user can ask for a code from an authenticator app after the password.
+- [Invites and links](https://pavlovt.github.io/brace-auth/guide/invites-and-links.md): Invites make accounts; reset links and magic links act on accounts that exist.
+- [Passkeys](https://pavlovt.github.io/brace-auth/guide/passkeys.md): A passkey is a key pair kept by the person's device.
+- [Providers](https://pavlovt.github.io/brace-auth/guide/providers.md): People can sign in with Google, Microsoft, GitHub, Apple or any OpenID Connect provider.
+- [API keys](https://pavlovt.github.io/brace-auth/guide/api-keys.md): A key lets a program call your app in a user's name, without a login: a script, a CI job, another service.
+- [Admin](https://pavlovt.github.io/brace-auth/guide/admin.md): What an admin of your app does to other people's accounts.
+- [Client](https://pavlovt.github.io/brace-auth/guide/client.md): Two ways to call the routes without writing each request by hand: a typed client, and a description of the routes for your API document.
+- [Hooks](https://pavlovt.github.io/brace-auth/guide/hooks.md): The library decides how someone proves who they are.
+- [Recipes](https://pavlovt.github.io/brace-auth/guide/recipes.md): Short answers to things you will want to do.
+- [API](https://pavlovt.github.io/brace-auth/guide/api.md): Every export of the package and every route it adds.
+- [Security](https://pavlovt.github.io/brace-auth/guide/security.md): What the library stores, what it limits, and what it leaves to you.
+- [brace-auth and better-auth](https://pavlovt.github.io/brace-auth/guide/comparison.md): better-auth is the best known sign-in library for TypeScript, and it does much more than brace-auth.
