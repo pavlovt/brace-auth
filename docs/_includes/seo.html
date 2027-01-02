@@ -1,0 +1,59 @@
+{%- comment -%}
+What search engines and link previews read: the title, a description of this page, its canonical address,
+the icons, Open Graph and Twitter tags, and Schema.org data. The description is `description` of the page's
+front matter, or else the first paragraph of the page, cut at the end of a sentence.
+{%- endcomment -%}
+{%- assign page_url = site.url | append: site.baseurl | append: page.url -%}
+{%- assign home_url = site.url | append: site.baseurl | append: "/" -%}
+{%- if page.url == "/" -%}
+  {%- assign full_title = site.title | append: ": " | append: site.tagline -%}
+{%- else -%}
+  {%- assign full_title = page.title | append: " · " | append: site.title -%}
+{%- endif -%}
+{%- assign desc = page.description | default: "" -%}
+{%- if desc == "" and page.url == "/" -%}{%- assign desc = site.description -%}{%- endif -%}
+{%- if desc == "" -%}
+  {%- assign paragraphs = content | split: "<p>" -%}
+  {%- for paragraph in paragraphs offset: 1 -%}
+    {%- assign text = paragraph | split: "</p>" | first | strip_html | normalize_whitespace | strip -%}
+    {%- if text.size > 60 -%}{%- assign desc = text -%}{%- break -%}{%- endif -%}
+  {%- endfor -%}
+{%- endif -%}
+{%- if desc.size > 160 -%}
+  {%- assign short = "" -%}
+  {%- assign sentences = desc | split: ". " -%}
+  {%- for sentence in sentences -%}
+    {%- assign longer = short | append: sentence | append: ". " -%}
+    {%- if longer.size > 162 -%}{%- break -%}{%- endif -%}
+    {%- assign short = longer -%}
+  {%- endfor -%}
+  {%- assign short = short | strip -%}
+  {%- if short.size < 50 -%}{%- assign short = desc | truncate: 155, "…" -%}{%- endif -%}
+  {%- assign desc = short -%}
+{%- endif -%}
+{%- if desc == "" -%}{%- assign desc = site.description -%}{%- endif -%}
+{%- assign image = site.url | append: site.baseurl | append: "/images/banner.png" -%}
+<title>{{ full_title }}</title>
+<meta name="description" content="{{ desc }}">
+<link rel="canonical" href="{{ page_url }}">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.png" sizes="48x48" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="{% if page.url == "/" %}website{% else %}article{% endif %}">
+<meta property="og:site_name" content="{{ site.title }}">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="{{ full_title }}">
+<meta property="og:description" content="{{ desc }}">
+<meta property="og:url" content="{{ page_url }}">
+<meta property="og:image" content="{{ image }}">
+<meta property="og:image:width" content="2400">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="{{ site.title }} banner">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{%- if page.url == "/" -%}
+{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"{{ site.url }}/"},{"@type":"ListItem","position":2,"name":{{ site.title | jsonify }},"item":"{{ home_url }}"}]},{"@type":"SoftwareSourceCode","name":{{ site.title | jsonify }},"description":{{ site.description | jsonify }},"url":"{{ home_url }}","codeRepository":{{ site.repository_url | jsonify }},"programmingLanguage":{{ site.language | jsonify }},"license":"https://opensource.org/licenses/MIT","image":"{{ image }}","author":{"@type":"Person","@id":"{{ site.url }}/#author","name":"Todor Pavlov","url":"{{ site.url }}/"}}]}
+{%- else -%}
+{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"{{ site.url }}/"},{"@type":"ListItem","position":2,"name":{{ site.title | jsonify }},"item":"{{ home_url }}"},{"@type":"ListItem","position":3,"name":{{ page.title | jsonify }},"item":"{{ page_url }}"}]},{"@type":"TechArticle","headline":{{ page.title | jsonify }},"url":"{{ page_url }}","inLanguage":"en","isPartOf":{"@type":"WebSite","name":{{ site.title | append: " documentation" | jsonify }},"url":"{{ home_url }}"},"author":{"@type":"Person","@id":"{{ site.url }}/#author","name":"Todor Pavlov","url":"{{ site.url }}/"}}]}
+{%- endif -%}
+</script>

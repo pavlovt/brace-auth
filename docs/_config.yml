@@ -1,8 +1,14 @@
 title: brace-auth
-description: Sign-in for Hono apps on SQLite, Postgres or MySQL
+description: "Sign-in for Hono apps on SQLite, Postgres or MySQL: passwords, two-factor, magic links, passkeys, OAuth providers and API keys."
+tagline: authentication library for Hono
+url: https://pavlovt.github.io
+repository_url: https://github.com/pavlovt/brace-auth
+language: TypeScript
 baseurl: /brace-auth
 markdown: kramdown
 permalink: pretty
+plugins:
+  - jekyll-sitemap
 defaults:
   - scope:
       path: ""
