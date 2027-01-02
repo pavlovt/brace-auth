@@ -1,6 +1,6 @@
 # brace-auth
 
-![brace-auth: a padlock inside braces](images/banner.png)
+![brace-auth: a padlock inside braces](images/banner.webp)
 
 Sign-in for [Hono](https://hono.dev) apps on SQLite, Postgres or MySQL: passwords, sign-up, two-factor login, invites, password reset,
 magic links, passkeys, sign-in with providers and API keys. Your app keeps its roles, permissions and mail; the library keeps the
